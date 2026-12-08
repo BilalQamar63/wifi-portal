@@ -1,0 +1,6 @@
+{
+  "name": "NetBill Pro — ISP & Cable Billing Platform",
+  "description": "Multi-provider ISP and Cable TV recurring billing, worker cash collection, payment screenshot verification, and settlement management system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

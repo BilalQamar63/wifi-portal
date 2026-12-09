@@ -19,6 +19,10 @@ export const billingApi = baseApi.injectEndpoints({
       query: (body) => ({ url: '/auth/login', method: 'POST', body }),
       invalidatesTags: ['Auth', 'Notifications'],
     }),
+    superAdminLogin: builder.mutation<{ user: AuthUser }, { phone: string; password: string }>({
+      query: (body) => ({ url: '/auth/superadmin/login', method: 'POST', body }),
+      invalidatesTags: ['Auth', 'Notifications'],
+    }),
     logout: builder.mutation<{ ok: boolean }, void>({
       query: () => ({ url: '/auth/logout', method: 'POST' }),
       invalidatesTags: ['Auth'],
@@ -48,9 +52,8 @@ export const billingApi = baseApi.injectEndpoints({
     }),
 
     // Super Admin
-    getSuperAdminDashboard: builder.query<any, string | void>({
-      query: (period) =>
-        period ? `/superadmin/dashboard?billingPeriod=${encodeURIComponent(period)}` : '/superadmin/dashboard',
+    getSuperAdminDashboard: builder.query<any, void>({
+      query: () => '/superadmin/dashboard',
       providesTags: ['SuperAdmin'],
     }),
     getSuperAdminProviders: builder.query<
@@ -68,20 +71,25 @@ export const billingApi = baseApi.injectEndpoints({
       query: ({ id, body }) => ({ url: `/superadmin/providers/${id}`, method: 'PATCH', body }),
       invalidatesTags: ['Providers', 'SuperAdmin'],
     }),
-    getProviderSummary: builder.query<any, { id: string; billingPeriod?: string }>({
-      query: ({ id, billingPeriod }) =>
-        billingPeriod
-          ? `/superadmin/providers/${id}/summary?billingPeriod=${encodeURIComponent(billingPeriod)}`
-          : `/superadmin/providers/${id}/summary`,
+    getProviderSummary: builder.query<any, { id: string }>({
+      query: ({ id }) => `/superadmin/providers/${id}/summary`,
       providesTags: ['Providers'],
     }),
     getSuperAdminSettlements: builder.query<any, void>({
       query: () => '/superadmin/settlements',
       providesTags: ['Settlements'],
     }),
-    createSettlementInvoice: builder.mutation<any, any>({
-      query: (body) => ({ url: '/superadmin/settlements', method: 'POST', body }),
-      invalidatesTags: ['Settlements', 'SuperAdmin'],
+    getSuperAdminPaymentSettings: builder.query<any, void>({
+      query: () => '/superadmin/payment-settings',
+      providesTags: ['Settlements'],
+    }),
+    updateSuperAdminPaymentSettings: builder.mutation<any, any>({
+      query: (body) => ({
+        url: '/superadmin/payment-settings',
+        method: 'PUT',
+        body,
+      }),
+      invalidatesTags: ['Settlements'],
     }),
     adjustSettlementInvoice: builder.mutation<any, { id: string; body: any }>({
       query: ({ id, body }) => ({
@@ -257,8 +265,8 @@ export const billingApi = baseApi.injectEndpoints({
         paymentMethod: string;
         transactionReference: string;
         notes?: string;
-        uploadTicketId?: string;
-        publicId?: string;
+        uploadTicketId: string;
+        publicId: string;
       }
     >({
       query: (body) => ({
@@ -434,6 +442,7 @@ export const {
   useGetAuthStatusQuery,
   useSetupPlatformMutation,
   useLoginMutation,
+  useSuperAdminLoginMutation,
   useLogoutMutation,
   useChangePasswordMutation,
   useGetNotificationsQuery,
@@ -445,7 +454,8 @@ export const {
   useUpdateProviderMutation,
   useGetProviderSummaryQuery,
   useGetSuperAdminSettlementsQuery,
-  useCreateSettlementInvoiceMutation,
+  useGetSuperAdminPaymentSettingsQuery,
+  useUpdateSuperAdminPaymentSettingsMutation,
   useAdjustSettlementInvoiceMutation,
   useVerifySettlementPaymentMutation,
   useRejectSettlementPaymentMutation,

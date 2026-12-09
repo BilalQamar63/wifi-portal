@@ -9,6 +9,7 @@ export type PaymentMethod =
   | 'BANK_TRANSFER'
   | 'RAAST'
   | 'OTHER';
+export type SettlementPaymentMethod = 'JAZZCASH' | 'EASYPAISA' | 'BANK_TRANSFER' | 'RAAST';
 export type PaymentSource = 'CUSTOMER_PORTAL' | 'WORKER_CASH' | 'PROVIDER_MANUAL' | 'REVERSAL';
 export type VerificationStatus =
   | 'PENDING_VERIFICATION'
@@ -120,6 +121,8 @@ export interface IProvider extends Document {
   phone: string;
   supportPhone: string;
   userId: Types.ObjectId;
+  createdBySuperAdminId: Types.ObjectId | null;
+  monthlySoftwareFeePaisa: number | null;
   logo: string | null;
   logoAsset: ICloudinaryAssetMetadata | null;
   status: AccountStatus;
@@ -133,6 +136,8 @@ const ProviderSchema = new Schema<IProvider>(
     phone: { type: String, required: true, unique: true },
     supportPhone: { type: String, required: true },
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
+    createdBySuperAdminId: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    monthlySoftwareFeePaisa: { type: Number, min: 0, default: null },
     logo: { type: String, default: null },
     logoAsset: { type: CloudinaryAssetMetadataSchema, default: null },
     status: { type: String, enum: ['ACTIVE', 'INACTIVE', 'SUSPENDED'], default: 'ACTIVE', index: true },
@@ -402,7 +407,8 @@ export interface IProviderSettlementInvoice extends Document {
   adjustmentReason: string;
   dueDate: Date;
   status: 'PENDING' | 'PARTIAL' | 'PAID';
-  createdByUserId: Types.ObjectId;
+  createdByUserId: Types.ObjectId | null;
+  isRecurring: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -417,9 +423,14 @@ const ProviderSettlementInvoiceSchema = new Schema<IProviderSettlementInvoice>(
     adjustmentReason: { type: String, default: '' },
     dueDate: { type: Date, required: true },
     status: { type: String, enum: ['PENDING', 'PARTIAL', 'PAID'], default: 'PENDING', index: true },
-    createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    isRecurring: { type: Boolean, default: false },
   },
   { timestamps: true }
+);
+ProviderSettlementInvoiceSchema.index(
+  { providerId: 1, billingPeriod: 1 },
+  { unique: true, partialFilterExpression: { isRecurring: true } }
 );
 
 export interface IProviderSettlementPayment extends Document {
@@ -470,6 +481,48 @@ const ProviderSettlementPaymentSchema = new Schema<IProviderSettlementPayment>(
     verifiedAt: { type: Date, default: null },
     rejectionReason: { type: String, default: null },
     notes: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
+export interface ISettlementPaymentInstruction {
+  method: SettlementPaymentMethod;
+  accountTitle: string;
+  accountNumber: string;
+  instructions: string;
+}
+
+const SettlementPaymentInstructionSchema = new Schema<ISettlementPaymentInstruction>(
+  {
+    method: {
+      type: String,
+      enum: ['JAZZCASH', 'EASYPAISA', 'BANK_TRANSFER', 'RAAST'],
+      required: true,
+    },
+    accountTitle: { type: String, required: true, trim: true },
+    accountNumber: { type: String, required: true, trim: true },
+    instructions: { type: String, default: '', trim: true },
+  },
+  { _id: false }
+);
+
+export interface ISuperAdminPaymentSettings extends Document {
+  superAdminUserId: Types.ObjectId;
+  paymentMethods: ISettlementPaymentInstruction[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const SuperAdminPaymentSettingsSchema = new Schema<ISuperAdminPaymentSettings>(
+  {
+    superAdminUserId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      unique: true,
+      index: true,
+    },
+    paymentMethods: { type: [SettlementPaymentInstructionSchema], default: [] },
   },
   { timestamps: true }
 );
@@ -666,6 +719,10 @@ export const ProviderSettlementInvoiceModel = getModel<IProviderSettlementInvoic
 export const ProviderSettlementPaymentModel = getModel<IProviderSettlementPayment>(
   'ProviderSettlementPayment',
   ProviderSettlementPaymentSchema
+);
+export const SuperAdminPaymentSettingsModel = getModel<ISuperAdminPaymentSettings>(
+  'SuperAdminPaymentSettings',
+  SuperAdminPaymentSettingsSchema
 );
 export const NotificationModel = getModel<INotification>('Notification', NotificationSchema);
 export const AuditLogModel = getModel<IAuditLog>('AuditLog', AuditLogSchema);

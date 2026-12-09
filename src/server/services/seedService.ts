@@ -114,6 +114,8 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     phone: '923001112233',
     supportPhone: '923001112233',
     userId: p1User._id,
+    createdBySuperAdminId: new Types.ObjectId(superAdminUserId),
+    monthlySoftwareFeePaisa: 1500000,
     status: 'ACTIVE',
   });
   p1User.providerId = p1._id;
@@ -379,6 +381,8 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     phone: '923004445566',
     supportPhone: '923004445566',
     userId: p2User._id,
+    createdBySuperAdminId: new Types.ObjectId(superAdminUserId),
+    monthlySoftwareFeePaisa: 1200000,
     status: 'ACTIVE',
   });
   p2User.providerId = p2._id;
@@ -469,6 +473,7 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     dueDate: computeDueDateForPeriod(currentPeriod, 25),
     status: 'PENDING',
     createdByUserId: superAdminUserId,
+    isRecurring: true,
   });
 
   const settlePayId = new Types.ObjectId();
@@ -519,6 +524,7 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     dueDate: computeDueDateForPeriod(currentPeriod, 25),
     status: 'PENDING',
     createdByUserId: superAdminUserId,
+    isRecurring: true,
   });
 
   // Notifications

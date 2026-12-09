@@ -6,6 +6,7 @@ import {
   ProviderSettlementInvoiceModel,
   ProviderSettlementPaymentModel,
   SessionModel,
+  SuperAdminPaymentSettingsModel,
   UserModel,
 } from '../db/models';
 import { requireAuth } from '../policies/authMiddleware';
@@ -13,8 +14,8 @@ import { hashPassword } from '../security/crypto';
 import {
   adjustSettlementInvoiceSchema,
   createProviderSchema,
-  createSettlementInvoiceSchema,
   rejectPaymentSchema,
+  superAdminPaymentSettingsSchema,
   updateProviderStatusSchema,
   verifyPaymentSchema,
 } from '../../lib/validation/schemas';
@@ -25,21 +26,34 @@ import {
 import { createNotification, recordAuditLog } from '../services/auditAndNotify';
 import {
   adjustSettlementInvoice,
-  createSettlementInvoice,
   decideSettlementPayment,
+  generateMonthlyProviderSettlementInvoices,
 } from '../services/settlementService';
 import { serializeReceiptMetadata } from '../services/mediaService';
 import { generateAuthorizedAssetUrl } from '../../lib/storage/delivery.service';
+import { toPaisa } from '../../lib/utils/money';
 
 const router = Router();
 
 router.use(requireAuth(['SUPER_ADMIN']));
+router.use(async (req, res, next) => {
+  try {
+    const superAdminCount = await UserModel.countDocuments({ role: 'SUPER_ADMIN' });
+    if (superAdminCount === 1) {
+      await ProviderModel.updateMany(
+        { createdBySuperAdminId: null },
+        { $set: { createdBySuperAdminId: req.auth!.userId } }
+      );
+    }
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+});
 
 router.get('/dashboard', async (req, res, next) => {
   try {
-    const billingPeriod =
-      typeof req.query.billingPeriod === 'string' ? req.query.billingPeriod : undefined;
-    const data = await getSuperAdminDashboardData(billingPeriod);
+    const data = await getSuperAdminDashboardData(req.auth!.userId);
     return res.json(data);
   } catch (err) {
     return next(err);
@@ -53,7 +67,7 @@ router.get('/providers', async (req, res, next) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
 
-    const dashboard = await getSuperAdminDashboardData();
+    const dashboard = await getSuperAdminDashboardData(req.auth!.userId);
     let list = dashboard.providerSummaries;
 
     if (search) {
@@ -110,6 +124,8 @@ router.post('/providers', async (req, res, next) => {
             name: parsed.data.name,
             phone: parsed.data.phone,
             supportPhone: parsed.data.supportPhone || parsed.data.phone,
+            createdBySuperAdminId: auth.userId,
+            monthlySoftwareFeePaisa: toPaisa(parsed.data.monthlySoftwareFeePkr),
             userId: user._id,
             status: parsed.data.status,
           },
@@ -119,6 +135,11 @@ router.post('/providers', async (req, res, next) => {
 
       user.providerId = provider._id;
       await user.save({ session });
+
+      await generateMonthlyProviderSettlementInvoices({
+        providerId: provider._id,
+        session,
+      });
 
       await createNotification({
         recipientUserId: auth.userId,
@@ -138,7 +159,12 @@ router.post('/providers', async (req, res, next) => {
         action: 'CREATE_PROVIDER',
         entityType: 'Provider',
         entityId: String(provider._id),
-        after: { name: provider.name, phone: provider.phone, status: provider.status },
+        after: {
+          name: provider.name,
+          phone: provider.phone,
+          status: provider.status,
+          monthlySoftwareFeePaisa: provider.monthlySoftwareFeePaisa,
+        },
         ipAddress: req.ip || '',
         userAgent: req.headers['user-agent'] || '',
         session,
@@ -153,6 +179,7 @@ router.post('/providers', async (req, res, next) => {
         name: created.name,
         phone: created.phone,
         supportPhone: created.supportPhone,
+        monthlySoftwareFeePaisa: created.monthlySoftwareFeePaisa,
         status: created.status,
         createdAt: created.createdAt,
       },
@@ -164,9 +191,10 @@ router.post('/providers', async (req, res, next) => {
 
 router.get('/providers/:id/summary', async (req, res, next) => {
   try {
-    const billingPeriod =
-      typeof req.query.billingPeriod === 'string' ? req.query.billingPeriod : undefined;
-    const summary = await getProviderSingleSummaryForSuperAdmin(req.params.id, billingPeriod);
+    const summary = await getProviderSingleSummaryForSuperAdmin(
+      req.params.id,
+      req.auth!.userId
+    );
     if (!summary) return res.status(404).json({ error: 'Provider not found' });
     return res.json(summary);
   } catch (err) {
@@ -181,14 +209,26 @@ router.patch('/providers/:id', async (req, res, next) => {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update' });
     }
 
-    const provider = await ProviderModel.findById(req.params.id);
+    const provider = await ProviderModel.findOne({
+      _id: req.params.id,
+      createdBySuperAdminId: req.auth!.userId,
+    });
     if (!provider) return res.status(404).json({ error: 'Provider not found' });
 
-    const before = { status: provider.status, name: provider.name };
+    const before = {
+      status: provider.status,
+      name: provider.name,
+      monthlySoftwareFeePaisa: provider.monthlySoftwareFeePaisa,
+    };
     if (parsed.data.status) provider.status = parsed.data.status;
     if (parsed.data.name) provider.name = parsed.data.name;
     if (parsed.data.supportPhone) provider.supportPhone = parsed.data.supportPhone;
+    if (parsed.data.monthlySoftwareFeePkr !== undefined) {
+      provider.monthlySoftwareFeePaisa = toPaisa(parsed.data.monthlySoftwareFeePkr);
+    }
     await provider.save();
+
+    await generateMonthlyProviderSettlementInvoices({ providerId: provider._id });
 
     if (parsed.data.status) {
       const isActive = parsed.data.status === 'ACTIVE';
@@ -206,7 +246,11 @@ router.patch('/providers/:id', async (req, res, next) => {
       entityType: 'Provider',
       entityId: String(provider._id),
       before,
-      after: { status: provider.status, name: provider.name },
+      after: {
+        status: provider.status,
+        name: provider.name,
+        monthlySoftwareFeePaisa: provider.monthlySoftwareFeePaisa,
+      },
       ipAddress: req.ip || '',
       userAgent: req.headers['user-agent'] || '',
     });
@@ -217,6 +261,7 @@ router.patch('/providers/:id', async (req, res, next) => {
         name: provider.name,
         phone: provider.phone,
         supportPhone: provider.supportPhone,
+        monthlySoftwareFeePaisa: provider.monthlySoftwareFeePaisa,
         status: provider.status,
       },
     });
@@ -227,17 +272,23 @@ router.patch('/providers/:id', async (req, res, next) => {
 
 router.get('/settlements', async (_req, res, next) => {
   try {
-    const [invoices, payments, providers] = await Promise.all([
-      ProviderSettlementInvoiceModel.find({})
+    const providers = await ProviderModel.find({
+      createdBySuperAdminId: _req.auth!.userId,
+    })
+      .select('name status')
+      .sort({ name: 1 })
+      .lean();
+    const providerIds = providers.map((provider) => provider._id);
+    const [invoices, payments] = await Promise.all([
+      ProviderSettlementInvoiceModel.find({ providerId: { $in: providerIds } })
         .sort({ createdAt: -1 })
         .populate('providerId', 'name phone')
         .lean(),
-      ProviderSettlementPaymentModel.find({})
+      ProviderSettlementPaymentModel.find({ providerId: { $in: providerIds } })
         .sort({ createdAt: -1 })
         .populate('providerId', 'name')
         .populate('settlementInvoiceId', 'billingPeriod description')
         .lean(),
-      ProviderModel.find({}).select('name status').sort({ name: 1 }).lean(),
     ]);
 
     const verifiedPaidByInvoice = new Map<string, number>();
@@ -298,27 +349,55 @@ router.get('/settlements', async (_req, res, next) => {
   }
 });
 
-router.post('/settlements', async (req, res, next) => {
+router.get('/payment-settings', async (req, res, next) => {
   try {
-    const parsed = createSettlementInvoiceSchema.safeParse(req.body);
+    const settings = await SuperAdminPaymentSettingsModel.findOne({
+      superAdminUserId: req.auth!.userId,
+    })
+      .select('paymentMethods')
+      .lean();
+    return res.json({ paymentMethods: settings?.paymentMethods || [] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.put('/payment-settings', async (req, res, next) => {
+  try {
+    const parsed = superAdminPaymentSettingsSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid invoice' });
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid payment instructions',
+      });
     }
 
-    const invoice = await createSettlementInvoice({
-      providerId: parsed.data.providerId,
-      billingPeriod: parsed.data.billingPeriod,
-      description: parsed.data.description,
-      amountDuePaisa: Math.round(parsed.data.amountDuePkr * 100),
-      adjustmentPaisa: Math.round(parsed.data.adjustmentPkr * 100),
-      adjustmentReason: parsed.data.adjustmentReason,
-      dueDate: new Date(parsed.data.dueDate),
-      actorUserId: req.auth!.userId,
+    const superAdminUserId = req.auth!.userId;
+    const before = await SuperAdminPaymentSettingsModel.findOne({
+      superAdminUserId,
+    }).lean();
+    const updated = await SuperAdminPaymentSettingsModel.findOneAndUpdate(
+      { superAdminUserId },
+      { $set: { paymentMethods: parsed.data.paymentMethods } },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+    );
+
+    await recordAuditLog({
+      actorUserId: superAdminUserId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'UPDATE_PAYMENT_INSTRUCTIONS',
+      entityType: 'SuperAdminPaymentSettings',
+      entityId: String(updated?._id || ''),
+      before: {
+        methods: (before?.paymentMethods || []).map((item) => item.method),
+      },
+      after: {
+        methods: (updated?.paymentMethods || []).map((item) => item.method),
+      },
       ipAddress: req.ip || '',
       userAgent: req.headers['user-agent'] || '',
     });
 
-    return res.status(201).json({ id: String(invoice._id) });
+    return res.json({ paymentMethods: updated?.paymentMethods || [] });
   } catch (err) {
     return next(err);
   }
@@ -326,6 +405,17 @@ router.post('/settlements', async (req, res, next) => {
 
 router.patch('/settlements/invoices/:id/adjust', async (req, res, next) => {
   try {
+    const invoice = await ProviderSettlementInvoiceModel.findById(req.params.id).select('providerId').lean();
+    if (
+      !invoice ||
+      !(await ProviderModel.exists({
+        _id: invoice.providerId,
+        createdBySuperAdminId: req.auth!.userId,
+      }))
+    ) {
+      return res.status(404).json({ error: 'Settlement invoice not found' });
+    }
+
     const parsed = adjustSettlementInvoiceSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid adjustment' });
@@ -346,6 +436,19 @@ router.patch('/settlements/invoices/:id/adjust', async (req, res, next) => {
 
 router.post('/settlements/payments/:id/verify', async (req, res, next) => {
   try {
+    const payment = await ProviderSettlementPaymentModel.findById(req.params.id)
+      .select('providerId')
+      .lean();
+    if (
+      !payment ||
+      !(await ProviderModel.exists({
+        _id: payment.providerId,
+        createdBySuperAdminId: req.auth!.userId,
+      }))
+    ) {
+      return res.status(404).json({ error: 'Settlement payment not found' });
+    }
+
     const parsed = verifyPaymentSchema.safeParse(req.body || {});
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid verification request' });
@@ -357,6 +460,11 @@ router.post('/settlements/payments/:id/verify', async (req, res, next) => {
       ipAddress: req.ip || '',
       userAgent: req.headers['user-agent'] || '',
     });
+    if (result.alreadyProcessed && result.payment.verificationStatus !== 'VERIFIED') {
+      return res.status(409).json({
+        error: `Payment was already ${result.payment.verificationStatus.toLowerCase()}`,
+      });
+    }
     return res.json({ status: result.payment.verificationStatus });
   } catch (err) {
     return next(err);
@@ -365,6 +473,19 @@ router.post('/settlements/payments/:id/verify', async (req, res, next) => {
 
 router.post('/settlements/payments/:id/reject', async (req, res, next) => {
   try {
+    const payment = await ProviderSettlementPaymentModel.findById(req.params.id)
+      .select('providerId')
+      .lean();
+    if (
+      !payment ||
+      !(await ProviderModel.exists({
+        _id: payment.providerId,
+        createdBySuperAdminId: req.auth!.userId,
+      }))
+    ) {
+      return res.status(404).json({ error: 'Settlement payment not found' });
+    }
+
     const parsed = rejectPaymentSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Reason required' });
@@ -377,6 +498,11 @@ router.post('/settlements/payments/:id/reject', async (req, res, next) => {
       ipAddress: req.ip || '',
       userAgent: req.headers['user-agent'] || '',
     });
+    if (result.alreadyProcessed && result.payment.verificationStatus !== 'REJECTED') {
+      return res.status(409).json({
+        error: `Payment was already ${result.payment.verificationStatus.toLowerCase()}`,
+      });
+    }
     return res.json({ status: result.payment.verificationStatus });
   } catch (err) {
     return next(err);
@@ -390,6 +516,14 @@ router.get('/settlements/receipts/:paymentId/url', async (req, res, next) => {
       req.params.paymentId
     ).lean();
     if (!settlementPayment || !settlementPayment.receiptAsset?.publicId) {
+      return res.status(404).json({ error: 'Settlement receipt not found' });
+    }
+    if (
+      !(await ProviderModel.exists({
+        _id: settlementPayment.providerId,
+        createdBySuperAdminId: req.auth!.userId,
+      }))
+    ) {
       return res.status(404).json({ error: 'Settlement receipt not found' });
     }
     const delivery = generateAuthorizedAssetUrl({
@@ -410,10 +544,16 @@ router.get('/settlements/receipts/:paymentId/url', async (req, res, next) => {
 router.get('/audit-logs', async (req, res, next) => {
   try {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const providerIds = await ProviderModel.find({
+      createdBySuperAdminId: req.auth!.userId,
+    }).distinct('_id');
     const logs = await AuditLogModel.find({
       $or: [
-        { actorRole: 'SUPER_ADMIN' },
-        { entityType: { $in: ['Provider', 'ProviderSettlementInvoice', 'ProviderSettlementPayment'] } },
+        { providerId: { $in: providerIds } },
+        {
+          actorUserId: req.auth!.userId,
+          entityType: 'SuperAdminPaymentSettings',
+        },
       ],
     })
       .sort({ createdAt: -1 })

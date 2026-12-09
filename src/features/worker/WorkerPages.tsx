@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CardContent,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -153,11 +154,21 @@ export const WorkerCustomersPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [areaId, setAreaId] = useState('ALL');
   const { data: dashData } = useGetWorkerDashboardQuery();
-  const { data } = useGetWorkerCustomersQuery({ search, areaId });
+  const { data } = useGetWorkerCustomersQuery(
+    { search, areaId },
+    { refetchOnMountOrArgChange: true }
+  );
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
-  const { data: detailData } = useGetWorkerCustomerDetailQuery(selectedCustomerId!, {
+  const {
+    data: detailData,
+    isLoading: loadingDetail,
+    isError: detailIsError,
+    error: detailError,
+    refetch: refetchDetail,
+  } = useGetWorkerCustomerDetailQuery(selectedCustomerId!, {
     skip: !selectedCustomerId,
+    refetchOnMountOrArgChange: true,
   });
   const [collectCash, { isLoading: collecting }] = useCollectWorkerCashMutation();
 
@@ -170,13 +181,11 @@ export const WorkerCustomersPage: React.FC = () => {
   const [collectOk, setCollectOk] = useState('');
 
   const openCollectForm = () => {
-    if (!detailData?.customer) return;
+    if (!detailData?.customer || detailData.customer.totalOutstandingPaisa <= 0) return;
     const unpaidInv = detailData.invoices.find((i: any) => i.remainingPaisa > 0);
-    const defaultPkr = unpaidInv
-      ? unpaidInv.remainingPaisa / 100
-      : detailData.customer.monthlyPricePaisa / 100;
-    setAmountPkr(String(defaultPkr));
-    setBillingPeriod(unpaidInv?.billingPeriod || '');
+    if (!unpaidInv) return;
+    setAmountPkr(String(unpaidInv.remainingPaisa / 100));
+    setBillingPeriod(unpaidInv.billingPeriod);
     setNotes('');
     setCollectErr('');
     setCollectOk('');
@@ -188,6 +197,17 @@ export const WorkerCustomersPage: React.FC = () => {
     e.preventDefault();
     if (!selectedCustomerId) return;
     setCollectErr('');
+    const amountPaisa = Math.round(Number(amountPkr) * 100);
+    if (!Number.isFinite(amountPaisa) || amountPaisa <= 0) {
+      setCollectErr('Enter a valid payment amount.');
+      return;
+    }
+    if (amountPaisa > (detailData?.customer?.totalOutstandingPaisa || 0)) {
+      setCollectErr(
+        `Amount cannot exceed the outstanding balance of ${formatPkr(detailData?.customer?.totalOutstandingPaisa || 0)}.`
+      );
+      return;
+    }
     try {
       await collectCash({
         customerId: selectedCustomerId,
@@ -282,7 +302,7 @@ export const WorkerCustomersPage: React.FC = () => {
                             setSelectedCustomerId(c.id);
                           }}
                         >
-                          Open & Collect
+                          {c.outstandingPaisa > 0 ? 'Open & Collect' : 'View Bills'}
                         </Button>
                       </TableCell>
                     </TableRow>
@@ -301,15 +321,44 @@ export const WorkerCustomersPage: React.FC = () => {
         onClose={() => setSelectedCustomerId(null)}
         slotProps={{ paper: { sx: { width: { xs: '100%', sm: 460 }, p: 3 } } }}
       >
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Typography variant="h6" sx={{ fontWeight: 700 }}>
+              {detailData?.customer?.name || 'Customer Details'}
+            </Typography>
+            <Button onClick={() => setSelectedCustomerId(null)}>Close</Button>
+          </Box>
+
+          {loadingDetail && !detailData && (
+            <Box sx={{ display: 'grid', placeItems: 'center', gap: 1, py: 6 }}>
+              <CircularProgress size={28} />
+              <Typography variant="body2" color="text.secondary">
+                Loading customer billing details...
+              </Typography>
+            </Box>
+          )}
+
+          {detailIsError && !detailData && (
+            <Alert
+              severity="error"
+              action={
+                <Button color="inherit" size="small" onClick={() => refetchDetail()}>
+                  Retry
+                </Button>
+              }
+            >
+              {(detailError as any)?.data?.error ||
+                (detailError as any)?.error ||
+                'Could not load this customer. Please retry.'}
+            </Alert>
+          )}
+
+          {!loadingDetail && !detailIsError && !detailData && (
+            <Alert severity="warning">No billing details were returned for this customer.</Alert>
+          )}
+
         {detailData && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                {detailData.customer.name}
-              </Typography>
-              <Button onClick={() => setSelectedCustomerId(null)}>Close</Button>
-            </Box>
-
             {collectOk && <Alert severity="success">{collectOk}</Alert>}
 
             <Box
@@ -334,9 +383,13 @@ export const WorkerCustomersPage: React.FC = () => {
               </Typography>
             </Box>
 
-            <Button variant="contained" size="large" onClick={openCollectForm}>
-              Collect Cash
-            </Button>
+            {detailData.customer.totalOutstandingPaisa > 0 ? (
+              <Button variant="contained" size="large" onClick={openCollectForm}>
+                Collect Cash
+              </Button>
+            ) : (
+              <Alert severity="success">All monthly bills are paid. No cash collection is due.</Alert>
+            )}
 
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
               Monthly Bills
@@ -352,7 +405,13 @@ export const WorkerCustomersPage: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {detailData.invoices.map((inv: any) => (
+                  {detailData.invoices.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={4} align="center">
+                        No monthly bills found for this customer.
+                      </TableCell>
+                    </TableRow>
+                  ) : detailData.invoices.map((inv: any) => (
                     <TableRow key={inv.id}>
                       <TableCell>{formatPeriodLabel(inv.billingPeriod)}</TableCell>
                       <TableCell align="right" className="tabular-nums">{formatPkr(inv.amountDuePaisa)}</TableCell>
@@ -367,6 +426,7 @@ export const WorkerCustomersPage: React.FC = () => {
             </TableContainer>
           </Box>
         )}
+        </Box>
       </Drawer>
 
       {/* Collect Cash Modal */}
@@ -383,6 +443,13 @@ export const WorkerCustomersPage: React.FC = () => {
               type="number"
               value={amountPkr}
               onChange={(e) => setAmountPkr(e.target.value)}
+              slotProps={{
+                htmlInput: {
+                  min: 0.01,
+                  max: (detailData?.customer?.totalOutstandingPaisa || 0) / 100,
+                  step: 0.01,
+                },
+              }}
               required
               fullWidth
             />
@@ -394,11 +461,13 @@ export const WorkerCustomersPage: React.FC = () => {
               fullWidth
             >
               <MenuItem value="">Auto (Oldest Unpaid First)</MenuItem>
-              {(detailData?.invoices || []).map((inv: any) => (
-                <MenuItem key={inv.id} value={inv.billingPeriod}>
-                  {formatPeriodLabel(inv.billingPeriod)} (Remaining: {formatPkr(inv.remainingPaisa)})
-                </MenuItem>
-              ))}
+              {(detailData?.invoices || [])
+                .filter((inv: any) => inv.remainingPaisa > 0)
+                .map((inv: any) => (
+                  <MenuItem key={inv.id} value={inv.billingPeriod}>
+                    {formatPeriodLabel(inv.billingPeriod)} (Remaining: {formatPkr(inv.remainingPaisa)})
+                  </MenuItem>
+                ))}
             </TextField>
             <TextField
               label="Collection Notes (optional)"

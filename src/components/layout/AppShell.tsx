@@ -92,7 +92,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     setProfileAnchor(null);
     await logout();
     dispatch(clearAuth());
-    navigate('/login');
+    navigate(user?.role === 'SUPER_ADMIN' ? '/superadmin/login' : '/login');
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {

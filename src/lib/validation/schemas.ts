@@ -43,6 +43,10 @@ export const createProviderSchema = z.object({
   phone: phoneSchema,
   supportPhone: phoneSchema.optional(),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  monthlySoftwareFeePkr: z.coerce
+    .number()
+    .positive('Monthly software fee must be positive')
+    .max(50000000, 'Monthly software fee exceeds limit'),
   operatingAreas: z.array(z.string().trim().min(1).max(80)).optional().default([]),
   status: z.enum(['ACTIVE', 'INACTIVE', 'SUSPENDED']).default('ACTIVE'),
 });
@@ -51,6 +55,11 @@ export const updateProviderStatusSchema = z.object({
   status: z.enum(['ACTIVE', 'INACTIVE', 'SUSPENDED']).optional(),
   name: z.string().trim().min(2).max(120).optional(),
   supportPhone: phoneSchema.optional(),
+  monthlySoftwareFeePkr: z.coerce
+    .number()
+    .positive('Monthly software fee must be positive')
+    .max(50000000, 'Monthly software fee exceeds limit')
+    .optional(),
 });
 
 export const areaSchema = z.object({
@@ -183,16 +192,6 @@ export const cashHandoverDecisionSchema = z.object({
   reason: z.string().trim().max(300).optional().default(''),
 });
 
-export const createSettlementInvoiceSchema = z.object({
-  providerId: z.string().min(1, 'Provider is required'),
-  billingPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Billing period must be YYYY-MM'),
-  description: z.string().trim().min(3, 'Description is required').max(300),
-  amountDuePkr: z.coerce.number().positive('Amount due must be positive').max(50000000),
-  adjustmentPkr: z.coerce.number().min(-10000000).max(10000000).optional().default(0),
-  adjustmentReason: z.string().trim().max(300).optional().default(''),
-  dueDate: z.string().min(1, 'Due date is required'),
-});
-
 export const adjustSettlementInvoiceSchema = z.object({
   adjustmentPkr: z.coerce.number().min(-10000000).max(10000000),
   adjustmentReason: z.string().trim().min(3, 'Adjustment reason is required').max(300),
@@ -201,9 +200,26 @@ export const adjustSettlementInvoiceSchema = z.object({
 export const submitSettlementPaymentSchema = z.object({
   settlementInvoiceId: z.string().min(1, 'Settlement invoice is required'),
   amountPkr: z.coerce.number().positive('Amount must be positive').max(50000000),
-  paymentMethod: paymentMethodsEnum,
+  paymentMethod: z.enum(['JAZZCASH', 'EASYPAISA', 'BANK_TRANSFER', 'RAAST']),
   transactionReference: z.string().trim().min(3, 'Transaction reference is required').max(120),
   notes: z.string().trim().max(300).optional().default(''),
-  uploadTicketId: z.string().trim().optional(),
-  publicId: z.string().trim().optional(),
+  uploadTicketId: z.string().trim().min(10, 'Settlement receipt screenshot is required'),
+  publicId: z.string().trim().min(10, 'Settlement receipt screenshot is required'),
+});
+
+export const superAdminPaymentSettingsSchema = z.object({
+  paymentMethods: z
+    .array(
+      z.object({
+        method: z.enum(['JAZZCASH', 'EASYPAISA', 'BANK_TRANSFER', 'RAAST']),
+        accountTitle: z.string().trim().min(2).max(120),
+        accountNumber: z.string().trim().min(3).max(120),
+        instructions: z.string().trim().max(300).optional().default(''),
+      })
+    )
+    .max(4)
+    .refine(
+      (methods) => new Set(methods.map((method) => method.method)).size === methods.length,
+      'Each payment method can only be configured once'
+    ),
 });

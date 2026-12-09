@@ -3,6 +3,8 @@ import { runInTransaction } from '../db/connect';
 import {
   CashHandoverModel,
   CustomerModel,
+  InvoiceModel,
+  PaymentAllocationModel,
   PaymentModel,
   ProviderModel,
   WorkerModel,
@@ -143,6 +145,47 @@ export async function recordWorkerCashCollection(params: {
   }
 
   return runInTransaction(async (session) => {
+    const invoices = await InvoiceModel.find({
+      providerId: params.providerId,
+      customerId: customer._id,
+    })
+      .session(session)
+      .lean();
+    const invoiceIds = invoices.map((invoice) => invoice._id);
+    const allocationTotals = invoiceIds.length
+      ? await PaymentAllocationModel.aggregate([
+          {
+            $match: {
+              providerId: params.providerId,
+              customerId: customer._id,
+              invoiceId: { $in: invoiceIds },
+            },
+          },
+          { $group: { _id: '$invoiceId', totalAllocatedPaisa: { $sum: '$allocatedAmountPaisa' } } },
+        ]).session(session)
+      : [];
+    const allocatedByInvoice = new Map(
+      allocationTotals.map((allocation) => [
+        String(allocation._id),
+        allocation.totalAllocatedPaisa,
+      ])
+    );
+    const outstandingPaisa = invoices.reduce(
+      (total, invoice) =>
+        total +
+        Math.max(0, invoice.amountDuePaisa - (allocatedByInvoice.get(String(invoice._id)) || 0)),
+      0
+    );
+
+    if (outstandingPaisa <= 0) {
+      throw new Error('Customer has no outstanding balance');
+    }
+    if (params.amountPaisa > outstandingPaisa) {
+      throw new Error(
+        `Collection amount exceeds outstanding balance (Rs. ${(outstandingPaisa / 100).toLocaleString('en-PK')})`
+      );
+    }
+
     const now = new Date();
     const [payment] = await PaymentModel.create(
       [

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   Box,
@@ -72,6 +72,10 @@ export const ProviderCustomerProfilePage: React.FC = () => {
   const [receiptPaymentId, setReceiptPaymentId] = useState<string | null>(null);
   const [reverseTarget, setReverseTarget] = useState<any>(null);
   const [reverseReason, setReverseReason] = useState('');
+  const loadPaymentReceiptUrl = useCallback(() => {
+    if (!receiptPaymentId) return Promise.reject(new Error('No payment receipt selected'));
+    return triggerReceiptUrl(receiptPaymentId).unwrap();
+  }, [receiptPaymentId, triggerReceiptUrl]);
 
   const openEdit = () => {
     if (!data?.customer) return;
@@ -408,9 +412,7 @@ export const ProviderCustomerProfilePage: React.FC = () => {
         open={Boolean(receiptPaymentId)}
         title="Payment Screenshot"
         onClose={() => setReceiptPaymentId(null)}
-        loadUrl={
-          receiptPaymentId ? () => triggerReceiptUrl(receiptPaymentId).unwrap() : null
-        }
+        loadUrl={receiptPaymentId ? loadPaymentReceiptUrl : null}
       />
 
       {/* Auditable Reversal Dialog */}

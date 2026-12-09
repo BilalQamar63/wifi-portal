@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   Box,
@@ -306,11 +306,23 @@ export const ProviderSettlementsPage: React.FC = () => {
   } | null>(null);
   const [errMsg, setErrMsg] = useState('');
   const [receiptPaymentId, setReceiptPaymentId] = useState<string | null>(null);
+  const loadSettlementReceiptUrl = useCallback(() => {
+    if (!receiptPaymentId) return Promise.reject(new Error('No settlement receipt selected'));
+    return triggerReceiptUrl(receiptPaymentId).unwrap();
+  }, [receiptPaymentId, triggerReceiptUrl]);
 
   const handlePay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payTarget) return;
     setErrMsg('');
+    if (!uploadedReceipt) {
+      setErrMsg('Upload the payment screenshot before submitting.');
+      return;
+    }
+    if (!paymentInstruction) {
+      setErrMsg('The selected payment method has no receiving details. Contact your platform administrator.');
+      return;
+    }
 
     try {
       await submitPayment({
@@ -328,6 +340,10 @@ export const ProviderSettlementsPage: React.FC = () => {
       setErrMsg(err?.data?.error || 'Failed to submit settlement payment');
     }
   };
+
+  const paymentInstruction = (data?.paymentInstructions || []).find(
+    (item: any) => item.method === paymentMethod
+  );
 
   return (
     <ProviderShell title="Platform Settlements" breadcrumbs={['Provider', 'Settlements']}>
@@ -459,6 +475,21 @@ export const ProviderSettlementsPage: React.FC = () => {
               <MenuItem value="JAZZCASH">JazzCash</MenuItem>
               <MenuItem value="EASYPAISA">Easypaisa</MenuItem>
             </TextField>
+            {paymentInstruction ? (
+              <Alert severity="info">
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  Send payment to {paymentInstruction.accountTitle}
+                </Typography>
+                <Typography variant="body2">{paymentInstruction.accountNumber}</Typography>
+                {paymentInstruction.instructions && (
+                  <Typography variant="body2">{paymentInstruction.instructions}</Typography>
+                )}
+              </Alert>
+            ) : (
+              <Alert severity="warning">
+                No receiving details are configured for this method. Contact your platform administrator before paying.
+              </Alert>
+            )}
             <TextField
               label="Transaction Reference"
               value={transactionReference}
@@ -469,7 +500,7 @@ export const ProviderSettlementsPage: React.FC = () => {
             {payTarget && (
               <CloudinaryImageUpload
                 label="Settlement Receipt Screenshot"
-                helperText="Upload bank transfer or mobile wallet receipt (JPG/PNG/WebP, max 5 MB)"
+                helperText="Required: upload the payment screenshot (JPG/PNG/WebP, max 5 MB)"
                 onRequestUploadAuth={(meta) =>
                   authorizeUpload({
                     settlementInvoiceId: payTarget.id,
@@ -494,7 +525,11 @@ export const ProviderSettlementsPage: React.FC = () => {
           </DialogContent>
           <DialogActions sx={{ px: 3, pb: 2 }}>
             <Button onClick={() => setPayTarget(null)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={submitting}>
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={submitting || !uploadedReceipt || !paymentInstruction}
+            >
               {submitting ? 'Submitting...' : 'Submit Payment'}
             </Button>
           </DialogActions>
@@ -505,9 +540,7 @@ export const ProviderSettlementsPage: React.FC = () => {
         open={Boolean(receiptPaymentId)}
         title="Settlement Receipt Screenshot"
         onClose={() => setReceiptPaymentId(null)}
-        loadUrl={
-          receiptPaymentId ? () => triggerReceiptUrl(receiptPaymentId).unwrap() : null
-        }
+        loadUrl={receiptPaymentId ? loadSettlementReceiptUrl : null}
       />
     </ProviderShell>
   );

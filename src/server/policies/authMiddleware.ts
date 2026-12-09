@@ -144,7 +144,9 @@ export function requireAuth(allowedRoles?: UserRole[]) {
 export async function canWorkerAccessCustomer(
   workerId: Types.ObjectId,
   providerId: Types.ObjectId,
-  customer: Pick<ICustomer, 'providerId' | 'areaId' | 'assignedWorkerIds'>
+  customer: Pick<ICustomer, 'providerId' | 'assignedWorkerIds'> & {
+    areaId: Types.ObjectId | { _id: Types.ObjectId };
+  }
 ): Promise<boolean> {
   if (String(customer.providerId) !== String(providerId)) {
     return false;
@@ -161,5 +163,7 @@ export async function canWorkerAccessCustomer(
   }).lean();
   if (!worker) return false;
 
-  return worker.assignedAreaIds.some((id) => String(id) === String(customer.areaId));
+  const areaId =
+    customer.areaId instanceof Types.ObjectId ? customer.areaId : customer.areaId._id;
+  return worker.assignedAreaIds.some((id) => String(id) === String(areaId));
 }

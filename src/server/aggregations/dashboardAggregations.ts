@@ -16,30 +16,37 @@ import { getCurrentBillingPeriod, listRecentPeriods } from '../../lib/utils/time
 import { calculateCustomerFinancialSummary } from '../../lib/billing/allocations';
 import { getWorkerCustodySummary } from '../services/cashCollectionService';
 
-export async function getSuperAdminDashboardData(billingPeriod?: string) {
-  const period = billingPeriod || getCurrentBillingPeriod();
-  const recentPeriods = listRecentPeriods(6).reverse();
+export async function getSuperAdminDashboardData(superAdminUserId: Types.ObjectId | string) {
+  const period = getCurrentBillingPeriod();
+  const [year, month] = period.split('-').map(Number);
+  const periodStart = new Date(Date.UTC(year, month - 1, 1) - 5 * 60 * 60 * 1000);
+  const periodEnd = new Date(Date.UTC(year, month, 1) - 5 * 60 * 60 * 1000);
+
+  const providers = await ProviderModel.find({ createdBySuperAdminId: superAdminUserId })
+    .sort({ createdAt: -1 })
+    .lean();
+  const providerIds = providers.map((provider) => provider._id);
 
   const [
-    providers,
     customerCountsByProvider,
     workerCountsByProvider,
     settlementInvoices,
-    settlementPayments,
-    recentSettlementActivity,
     recentNotifications,
   ] = await Promise.all([
-    ProviderModel.find({}).sort({ createdAt: -1 }).lean(),
-    CustomerModel.aggregate([{ $group: { _id: '$providerId', count: { $sum: 1 } } }]),
-    WorkerModel.aggregate([{ $group: { _id: '$providerId', count: { $sum: 1 } } }]),
-    ProviderSettlementInvoiceModel.find({}).lean(),
-    ProviderSettlementPaymentModel.find({}).lean(),
-    ProviderSettlementPaymentModel.find({})
-      .sort({ createdAt: -1 })
-      .limit(8)
-      .populate('providerId', 'name')
-      .lean(),
+    CustomerModel.aggregate([
+      { $match: { providerId: { $in: providerIds } } },
+      { $group: { _id: '$providerId', count: { $sum: 1 } } },
+    ]),
+    WorkerModel.aggregate([
+      { $match: { providerId: { $in: providerIds } } },
+      { $group: { _id: '$providerId', count: { $sum: 1 } } },
+    ]),
+    ProviderSettlementInvoiceModel.find({
+      providerId: { $in: providerIds },
+      billingPeriod: period,
+    }).lean(),
     NotificationModel.find({
+      providerId: { $in: providerIds },
       type: {
         $in: [
           'SETTLEMENT_PAYMENT_SUBMITTED',
@@ -47,28 +54,37 @@ export async function getSuperAdminDashboardData(billingPeriod?: string) {
           'SETTLEMENT_INVOICE_CREATED',
         ],
       },
+      createdAt: { $gte: periodStart, $lt: periodEnd },
     })
       .sort({ createdAt: -1 })
       .limit(10)
       .lean(),
   ]);
 
+  const currentInvoiceIds = settlementInvoices.map((inv) => inv._id);
+  const settlementPayments = currentInvoiceIds.length
+    ? await ProviderSettlementPaymentModel.find({
+        settlementInvoiceId: { $in: currentInvoiceIds },
+      })
+        .sort({ createdAt: -1 })
+        .populate('providerId', 'name')
+        .lean()
+    : [];
+
   const customerMap = new Map(customerCountsByProvider.map((r) => [String(r._id), r.count]));
   const workerMap = new Map(workerCountsByProvider.map((r) => [String(r._id), r.count]));
 
-  const invoiceById = new Map(settlementInvoices.map((inv) => [String(inv._id), inv]));
   const billedByProvider = new Map<string, number>();
-  const billedByPeriod = new Map<string, number>();
+  let settlementBilledMonthPaisa = 0;
 
   for (const inv of settlementInvoices) {
     const netDue = Math.max(0, inv.amountDuePaisa + (inv.adjustmentPaisa || 0));
     const provId = String(inv.providerId);
     billedByProvider.set(provId, (billedByProvider.get(provId) || 0) + netDue);
-    billedByPeriod.set(inv.billingPeriod, (billedByPeriod.get(inv.billingPeriod) || 0) + netDue);
+    settlementBilledMonthPaisa += netDue;
   }
 
   const paidByProvider = new Map<string, number>();
-  const paidByPeriod = new Map<string, number>();
   let pendingSettlementSubmissionsCount = 0;
   let verifiedSettlementPaymentsCount = 0;
 
@@ -79,9 +95,6 @@ export async function getSuperAdminDashboardData(billingPeriod?: string) {
       verifiedSettlementPaymentsCount += 1;
       const provId = String(pay.providerId);
       paidByProvider.set(provId, (paidByProvider.get(provId) || 0) + pay.amountPaisa);
-      const inv = invoiceById.get(String(pay.settlementInvoiceId));
-      const invPeriod = inv?.billingPeriod || period;
-      paidByPeriod.set(invPeriod, (paidByPeriod.get(invPeriod) || 0) + pay.amountPaisa);
     }
   }
 
@@ -94,6 +107,7 @@ export async function getSuperAdminDashboardData(billingPeriod?: string) {
       name: p.name,
       phone: p.phone,
       supportPhone: p.supportPhone,
+      monthlySoftwareFeePaisa: p.monthlySoftwareFeePaisa ?? null,
       status: p.status,
       createdAt: p.createdAt,
       totalCustomers: customerMap.get(id) || 0,
@@ -111,12 +125,10 @@ export async function getSuperAdminDashboardData(billingPeriod?: string) {
     (s, p) => s + p.settlementOutstandingPaisa,
     0
   );
-
-  const monthlyTrends = recentPeriods.map((p) => ({
-    period: p,
-    settlementBilledPkr: (billedByPeriod.get(p) || 0) / 100,
-    settlementCollectedPkr: (paidByPeriod.get(p) || 0) / 100,
-  }));
+  const settlementCollectedMonthPaisa = Array.from(paidByProvider.values()).reduce(
+    (total, amount) => total + amount,
+    0
+  );
 
   return {
     billingPeriod: period,
@@ -125,15 +137,14 @@ export async function getSuperAdminDashboardData(billingPeriod?: string) {
       activeProviders,
       totalCustomers,
       totalWorkers,
-      settlementBilledMonthPaisa: billedByPeriod.get(period) || 0,
-      settlementCollectedMonthPaisa: paidByPeriod.get(period) || 0,
+      settlementBilledMonthPaisa,
+      settlementCollectedMonthPaisa,
       pendingSettlementSubmissionsCount,
       verifiedSettlementPaymentsCount,
       totalSettlementOutstandingPaisa,
     },
     providerSummaries,
-    monthlyTrends,
-    recentSettlementActivity: recentSettlementActivity.map((s) => ({
+    recentSettlementActivity: settlementPayments.slice(0, 8).map((s) => ({
       id: String(s._id),
       providerName: (s.providerId as unknown as { name?: string })?.name || 'Provider',
       amountPaisa: s.amountPaisa,
@@ -153,37 +164,40 @@ export async function getSuperAdminDashboardData(billingPeriod?: string) {
 
 export async function getProviderSingleSummaryForSuperAdmin(
   providerId: string,
-  billingPeriod?: string
+  superAdminUserId: Types.ObjectId | string
 ) {
-  const period = billingPeriod || getCurrentBillingPeriod();
-  const provider = await ProviderModel.findById(providerId).lean();
+  const period = getCurrentBillingPeriod();
+  const provider = await ProviderModel.findOne({
+    _id: providerId,
+    createdBySuperAdminId: superAdminUserId,
+  }).lean();
   if (!provider) return null;
 
-  const recentPeriods = listRecentPeriods(6).reverse();
-
-  const [
-    totalCustomers,
-    totalWorkers,
-    settlementInvoices,
-    settlementPayments,
-  ] = await Promise.all([
+  const [totalCustomers, totalWorkers, settlementInvoices] = await Promise.all([
     CustomerModel.countDocuments({ providerId: provider._id }),
     WorkerModel.countDocuments({ providerId: provider._id }),
-    ProviderSettlementInvoiceModel.find({ providerId: provider._id }).sort({ createdAt: -1 }).lean(),
-    ProviderSettlementPaymentModel.find({ providerId: provider._id }).sort({ createdAt: -1 }).lean(),
+    ProviderSettlementInvoiceModel.find({
+      providerId: provider._id,
+      billingPeriod: period,
+    })
+      .sort({ createdAt: -1 })
+      .lean(),
   ]);
 
-  const invoiceById = new Map(settlementInvoices.map((inv) => [String(inv._id), inv]));
-  const billedByPeriod = new Map<string, number>();
-  let settlementBilledPaisa = 0;
+  const settlementPayments = settlementInvoices.length
+    ? await ProviderSettlementPaymentModel.find({
+        providerId: provider._id,
+        settlementInvoiceId: { $in: settlementInvoices.map((inv) => inv._id) },
+      })
+        .sort({ createdAt: -1 })
+        .lean()
+    : [];
 
+  let settlementBilledPaisa = 0;
   for (const inv of settlementInvoices) {
-    const netDue = Math.max(0, inv.amountDuePaisa + (inv.adjustmentPaisa || 0));
-    settlementBilledPaisa += netDue;
-    billedByPeriod.set(inv.billingPeriod, (billedByPeriod.get(inv.billingPeriod) || 0) + netDue);
+    settlementBilledPaisa += Math.max(0, inv.amountDuePaisa + (inv.adjustmentPaisa || 0));
   }
 
-  const paidByPeriod = new Map<string, number>();
   let settlementPaidPaisa = 0;
   let pendingSettlementCount = 0;
 
@@ -192,9 +206,6 @@ export async function getProviderSingleSummaryForSuperAdmin(
       pendingSettlementCount += 1;
     } else if (pay.verificationStatus === 'VERIFIED') {
       settlementPaidPaisa += pay.amountPaisa;
-      const inv = invoiceById.get(String(pay.settlementInvoiceId));
-      const invPeriod = inv?.billingPeriod || period;
-      paidByPeriod.set(invPeriod, (paidByPeriod.get(invPeriod) || 0) + pay.amountPaisa);
     }
   }
 
@@ -205,6 +216,7 @@ export async function getProviderSingleSummaryForSuperAdmin(
       name: provider.name,
       phone: provider.phone,
       supportPhone: provider.supportPhone,
+      monthlySoftwareFeePaisa: provider.monthlySoftwareFeePaisa ?? null,
       status: provider.status,
       createdAt: provider.createdAt,
     },
@@ -212,16 +224,12 @@ export async function getProviderSingleSummaryForSuperAdmin(
     aggregates: {
       totalCustomers,
       totalWorkers,
+      monthlySoftwareFeePaisa: provider.monthlySoftwareFeePaisa ?? null,
       settlementBilledPaisa,
       settlementPaidPaisa,
       settlementOutstandingPaisa: Math.max(0, settlementBilledPaisa - settlementPaidPaisa),
       pendingSettlementCount,
     },
-    monthlyTrends: recentPeriods.map((p) => ({
-      period: p,
-      settlementBilledPkr: (billedByPeriod.get(p) || 0) / 100,
-      settlementCollectedPkr: (paidByPeriod.get(p) || 0) / 100,
-    })),
     settlementInvoices: settlementInvoices.map((inv) => ({
       id: String(inv._id),
       billingPeriod: inv.billingPeriod,
@@ -232,6 +240,7 @@ export async function getProviderSingleSummaryForSuperAdmin(
       dueDate: inv.dueDate,
     })),
     settlementPaymentsCount: settlementPayments.length,
+    pendingSettlementCount,
   };
 }
 

@@ -125,7 +125,7 @@ export async function consumeAndVerifyUploadTicket(params: {
   const claimed = await UploadTicketModel.findOneAndUpdate(
     { _id: ticket._id, consumedAt: null },
     { $set: { consumedAt: new Date() } },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!claimed) {

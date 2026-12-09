@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { NotificationModel } from '../db/models';
+import { NotificationModel, ProviderModel } from '../db/models';
 import { requireAuth } from '../policies/authMiddleware';
 import { notificationBus } from '../services/auditAndNotify';
 
@@ -10,10 +10,15 @@ router.use(requireAuth());
 router.get('/', async (req, res, next) => {
   try {
     const auth = req.auth!;
+    const providerIds =
+      auth.role === 'SUPER_ADMIN'
+        ? await ProviderModel.find({ createdBySuperAdminId: auth.userId }).distinct('_id')
+        : undefined;
     const baseFilter: Record<string, unknown> = {
       recipientUserId: auth.userId,
       ...(auth.role === 'SUPER_ADMIN'
         ? {
+            providerId: { $in: providerIds },
             type: {
               $in: [
                 'SETTLEMENT_PAYMENT_SUBMITTED',

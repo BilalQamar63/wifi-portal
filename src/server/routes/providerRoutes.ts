@@ -49,7 +49,10 @@ import {
   decideCashHandover,
   getWorkerCustodySummary,
 } from '../services/cashCollectionService';
-import { submitProviderSettlementPayment } from '../services/settlementService';
+import {
+  getProviderSettlementPaymentInstructions,
+  submitProviderSettlementPayment,
+} from '../services/settlementService';
 import { createNotification, recordAuditLog } from '../services/auditAndNotify';
 import {
   consumeAndVerifyUploadTicket,
@@ -200,7 +203,7 @@ router.patch('/areas/:id', async (req, res, next) => {
     const area = await AreaModel.findOneAndUpdate(
       { _id: req.params.id, providerId },
       { $set: parsed.data },
-      { new: true }
+      { returnDocument: 'after' }
     ).lean();
     if (!area) return res.status(404).json({ error: 'Area not found' });
     return res.json({
@@ -700,7 +703,7 @@ router.post('/customers/:id/portal-link', async (req, res, next) => {
     const updated = await CustomerModel.findOneAndUpdate(
       { _id: req.params.id, providerId },
       { $set: { portalTokenHash: tokenHash, portalTokenRevokedAt: null } },
-      { new: true }
+      { returnDocument: 'after' }
     ).lean();
     if (!updated) return res.status(404).json({ error: 'Customer not found' });
 
@@ -725,7 +728,7 @@ router.delete('/customers/:id/portal-link', async (req, res, next) => {
     const updated = await CustomerModel.findOneAndUpdate(
       { _id: req.params.id, providerId },
       { $set: { portalTokenHash: null, portalTokenRevokedAt: new Date() } },
-      { new: true }
+      { returnDocument: 'after' }
     ).lean();
     if (!updated) return res.status(404).json({ error: 'Customer not found' });
     return res.json({ revoked: true });
@@ -1381,12 +1384,13 @@ router.get('/reports', async (req, res, next) => {
 router.get('/settlements', async (req, res, next) => {
   try {
     const providerId = req.auth!.providerId!;
-    const [invoices, payments] = await Promise.all([
+    const [invoices, payments, paymentInstructions] = await Promise.all([
       ProviderSettlementInvoiceModel.find({ providerId }).sort({ createdAt: -1 }).lean(),
       ProviderSettlementPaymentModel.find({ providerId })
         .sort({ createdAt: -1 })
         .populate('settlementInvoiceId', 'billingPeriod description')
         .lean(),
+      getProviderSettlementPaymentInstructions(providerId),
     ]);
 
     const verifiedPaidByInvoice = new Map<string, number>();
@@ -1400,6 +1404,7 @@ router.get('/settlements', async (req, res, next) => {
     }
 
     return res.json({
+      paymentInstructions,
       invoices: invoices.map((inv) => {
         const paidPaisa = verifiedPaidByInvoice.get(String(inv._id)) || 0;
         const netDuePaisa = Math.max(0, inv.amountDuePaisa + (inv.adjustmentPaisa || 0));

@@ -1,13 +1,18 @@
-import { Types } from 'mongoose';
+import { Types, type ClientSession } from 'mongoose';
 import { runInTransaction } from '../db/connect';
 import {
   ProviderModel,
   ProviderSettlementInvoiceModel,
   ProviderSettlementPaymentModel,
+  SuperAdminPaymentSettingsModel,
   UserModel,
-  type ICloudinaryAssetMetadata,
   type PaymentMethod,
 } from '../db/models';
+import {
+  computeDueDateForPeriod,
+  getCurrentBillingPeriod,
+  isValidBillingPeriod,
+} from '../../lib/utils/timezone';
 import { verifyUploadedCloudinaryAsset } from '../../lib/storage/upload.service';
 import {
   consumeAndVerifyUploadTicket,
@@ -25,24 +30,35 @@ export async function createSettlementInvoice(params: {
   adjustmentPaisa: number;
   adjustmentReason: string;
   dueDate: Date;
-  actorUserId: Types.ObjectId;
+  actorUserId: Types.ObjectId | null;
+  actorRole?: string;
+  isRecurring?: boolean;
+  session?: ClientSession;
   ipAddress?: string;
   userAgent?: string;
 }) {
-  const provider = await ProviderModel.findById(params.providerId).lean();
+  const providerQuery = ProviderModel.findById(params.providerId);
+  if (params.session) providerQuery.session(params.session);
+  const provider = await providerQuery.lean();
   if (!provider) throw new Error('Provider not found');
 
-  const invoice = await ProviderSettlementInvoiceModel.create({
-    providerId: provider._id,
-    billingPeriod: params.billingPeriod,
-    description: params.description,
-    amountDuePaisa: params.amountDuePaisa,
-    adjustmentPaisa: params.adjustmentPaisa,
-    adjustmentReason: params.adjustmentReason,
-    dueDate: params.dueDate,
-    status: 'PENDING',
-    createdByUserId: params.actorUserId,
-  });
+  const [invoice] = await ProviderSettlementInvoiceModel.create(
+    [
+      {
+        providerId: provider._id,
+        billingPeriod: params.billingPeriod,
+        description: params.description,
+        amountDuePaisa: params.amountDuePaisa,
+        adjustmentPaisa: params.adjustmentPaisa,
+        adjustmentReason: params.adjustmentReason,
+        dueDate: params.dueDate,
+        status: 'PENDING',
+        createdByUserId: params.actorUserId,
+        isRecurring: params.isRecurring || false,
+      },
+    ],
+    params.session ? { session: params.session } : undefined
+  );
 
   await createNotification({
     recipientUserId: provider.userId,
@@ -52,11 +68,12 @@ export async function createSettlementInvoice(params: {
     message: `A settlement invoice of Rs. ${((params.amountDuePaisa + params.adjustmentPaisa) / 100).toLocaleString('en-PK')} has been issued.`,
     relatedEntityType: 'ProviderSettlementInvoice',
     relatedEntityId: String(invoice._id),
+    session: params.session,
   });
 
   await recordAuditLog({
     actorUserId: params.actorUserId,
-    actorRole: 'SUPER_ADMIN',
+    actorRole: params.actorRole || 'SUPER_ADMIN',
     providerId: provider._id,
     action: 'CREATE_SETTLEMENT_INVOICE',
     entityType: 'ProviderSettlementInvoice',
@@ -68,9 +85,80 @@ export async function createSettlementInvoice(params: {
     },
     ipAddress: params.ipAddress,
     userAgent: params.userAgent,
+    session: params.session,
   });
 
   return invoice;
+}
+
+export async function generateMonthlyProviderSettlementInvoices(params: {
+  providerId?: Types.ObjectId | string;
+  billingPeriod?: string;
+  session?: ClientSession;
+} = {}): Promise<{ createdCount: number; billingPeriod: string }> {
+  const billingPeriod = params.billingPeriod || getCurrentBillingPeriod();
+  if (!isValidBillingPeriod(billingPeriod)) {
+    throw new Error('Invalid billing period format (expected YYYY-MM)');
+  }
+
+  const providerFilter: Record<string, unknown> = {
+    status: 'ACTIVE',
+    monthlySoftwareFeePaisa: { $gt: 0 },
+  };
+  if (params.providerId) providerFilter._id = params.providerId;
+
+  const providersQuery = ProviderModel.find(providerFilter);
+  if (params.session) providersQuery.session(params.session);
+  const providers = await providersQuery.lean();
+  let createdCount = 0;
+
+  for (const provider of providers) {
+    const existingQuery = ProviderSettlementInvoiceModel.exists({
+      providerId: provider._id,
+      billingPeriod,
+    });
+    if (params.session) existingQuery.session(params.session);
+    const existing = await existingQuery;
+    if (existing) continue;
+
+    try {
+      await createSettlementInvoice({
+        providerId: String(provider._id),
+        billingPeriod,
+        description: `Monthly software subscription (${billingPeriod})`,
+        amountDuePaisa: provider.monthlySoftwareFeePaisa || 0,
+        adjustmentPaisa: 0,
+        adjustmentReason: '',
+        dueDate: computeDueDateForPeriod(billingPeriod, 25),
+        actorUserId: null,
+        actorRole: 'SYSTEM_SCHEDULER',
+        isRecurring: true,
+        session: params.session,
+      });
+      createdCount++;
+    } catch (err: any) {
+      if (params.session || err?.code !== 11000) throw err;
+    }
+  }
+
+  return { createdCount, billingPeriod };
+}
+
+export async function getProviderSettlementPaymentInstructions(providerId: Types.ObjectId | string) {
+  const provider = await ProviderModel.findById(providerId)
+    .select('createdBySuperAdminId')
+    .lean();
+  if (!provider?.createdBySuperAdminId) return [];
+
+  const settings = await SuperAdminPaymentSettingsModel.findOne({
+    superAdminUserId: provider.createdBySuperAdminId,
+  })
+    .select('paymentMethods')
+    .lean();
+
+  return (settings?.paymentMethods || []).filter(
+    (instruction) => instruction.accountTitle && instruction.accountNumber
+  );
 }
 
 export async function adjustSettlementInvoice(params: {
@@ -130,9 +218,8 @@ export async function submitProviderSettlementPayment(params: {
   paymentMethod: PaymentMethod;
   transactionReference: string;
   notes?: string;
-  uploadTicketId?: string;
-  publicId?: string;
-  receiptAsset?: ICloudinaryAssetMetadata | null;
+  uploadTicketId: string;
+  publicId: string;
   verifier?: typeof verifyUploadedCloudinaryAsset;
 }) {
   const invoice = await ProviderSettlementInvoiceModel.findOne({
@@ -141,21 +228,16 @@ export async function submitProviderSettlementPayment(params: {
   }).lean();
   if (!invoice) throw new Error('Settlement invoice not found');
 
-  let settlementPaymentId = new Types.ObjectId();
-  let receiptAsset: ICloudinaryAssetMetadata | null = params.receiptAsset || null;
-
-  if (!receiptAsset && params.uploadTicketId && params.publicId) {
-    const { ticket, asset } = await consumeAndVerifyUploadTicket({
-      uploadTicketId: params.uploadTicketId,
-      publicId: params.publicId,
-      expectedCategory: 'PROVIDER_SETTLEMENT',
-      expectedProviderId: params.providerId,
-      expectedSettlementInvoiceId: invoice._id,
-      verifier: params.verifier,
-    });
-    settlementPaymentId = new Types.ObjectId(ticket.reservedEntityId);
-    receiptAsset = toAssetMetadata(asset);
-  }
+  const { ticket, asset } = await consumeAndVerifyUploadTicket({
+    uploadTicketId: params.uploadTicketId,
+    publicId: params.publicId,
+    expectedCategory: 'PROVIDER_SETTLEMENT',
+    expectedProviderId: params.providerId,
+    expectedSettlementInvoiceId: invoice._id,
+    verifier: params.verifier,
+  });
+  const settlementPaymentId = new Types.ObjectId(ticket.reservedEntityId);
+  const receiptAsset = toAssetMetadata(asset);
 
   let payment;
   try {
@@ -173,30 +255,32 @@ export async function submitProviderSettlementPayment(params: {
       notes: params.notes || '',
     });
 
-    if (receiptAsset) {
-      await recordReceiptAttachment({
-        category: 'PROVIDER_SETTLEMENT',
-        providerId: params.providerId,
-        settlementInvoiceId: invoice._id,
-        settlementPaymentId: payment._id,
-        asset: receiptAsset,
-      });
-    }
+    await recordReceiptAttachment({
+      category: 'PROVIDER_SETTLEMENT',
+      providerId: params.providerId,
+      settlementInvoiceId: invoice._id,
+      settlementPaymentId: payment._id,
+      asset: receiptAsset,
+    });
   } catch (err) {
-    if (receiptAsset) {
-      await deleteAssetSafely(receiptAsset);
-    }
+    await deleteAssetSafely(receiptAsset);
     throw err;
   }
 
-  const [provider, superAdmins] = await Promise.all([
-    ProviderModel.findById(params.providerId).lean(),
-    UserModel.find({ role: 'SUPER_ADMIN', isActive: true }).select('_id').lean(),
-  ]);
+  const provider = await ProviderModel.findById(params.providerId).lean();
+  const superAdmin = provider?.createdBySuperAdminId
+    ? await UserModel.findOne({
+        _id: provider.createdBySuperAdminId,
+        role: 'SUPER_ADMIN',
+        isActive: true,
+      })
+        .select('_id')
+        .lean()
+    : null;
 
-  for (const admin of superAdmins) {
+  if (superAdmin) {
     await createNotification({
-      recipientUserId: admin._id,
+      recipientUserId: superAdmin._id,
       providerId: params.providerId,
       type: 'SETTLEMENT_PAYMENT_SUBMITTED',
       title: 'Provider settlement payment submitted',
@@ -226,14 +310,14 @@ export async function decideSettlementPayment(params: {
       session
     );
     if (!payment) throw new Error('Settlement payment not found');
-    if (payment.verificationStatus !== 'PENDING_VERIFICATION') {
-      throw new Error('Settlement payment already processed');
-    }
-
     const invoice = await ProviderSettlementInvoiceModel.findById(
       payment.settlementInvoiceId
     ).session(session);
     if (!invoice) throw new Error('Settlement invoice not found');
+
+    if (payment.verificationStatus !== 'PENDING_VERIFICATION') {
+      return { payment, invoice, alreadyProcessed: true };
+    }
 
     payment.verificationStatus = params.decision;
     payment.verifiedByUserId = params.actorUserId;
@@ -292,6 +376,6 @@ export async function decideSettlementPayment(params: {
       session,
     });
 
-    return { payment, invoice };
+    return { payment, invoice, alreadyProcessed: false };
   });
 }

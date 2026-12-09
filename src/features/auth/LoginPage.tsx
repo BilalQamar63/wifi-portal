@@ -16,15 +16,17 @@ import type { RootState } from '../../store';
 import { setAuthState, setUser } from '../../store/slices/authSlice';
 import {
   useLoginMutation,
+  useSuperAdminLoginMutation,
   useSetupPlatformMutation,
 } from '../../store/api/billingApi';
 
-export const LoginPage: React.FC = () => {
+export const LoginPage: React.FC<{ superAdminOnly?: boolean }> = ({ superAdminOnly = false }) => {
   const initialized = useSelector((s: RootState) => s.auth.initialized);
   const dispatch = useDispatch();
   const navigate = useNavigate();
 
   const [login, { isLoading: loggingIn }] = useLoginMutation();
+  const [superAdminLogin] = useSuperAdminLoginMutation();
   const [setupPlatform, { isLoading: settingUp }] = useSetupPlatformMutation();
 
   // Login form state
@@ -46,7 +48,8 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setErrorMsg('');
     try {
-      const res = await login({ phone, password }).unwrap();
+      const loginMutation = superAdminOnly ? superAdminLogin : login;
+      const res = await loginMutation({ phone, password }).unwrap();
       dispatch(setUser(res.user));
       navigate(routeForRole(res.user.role));
     } catch (err: any) {
@@ -92,11 +95,13 @@ export const LoginPage: React.FC = () => {
       <Card sx={{ width: '100%', maxWidth: 440 }}>
         <CardContent sx={{ p: { xs: 3, sm: 4 } }}>
           <Typography variant="h5" sx={{ fontWeight: 700, mb: 0.5 }}>
-            NetBill Pro
+            {initialized && superAdminOnly ? 'Super Admin Sign In' : 'NetBill Pro'}
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
             {initialized
-              ? 'Sign in with your registered mobile number and password.'
+              ? superAdminOnly
+                ? 'Sign in with your Super Admin mobile number and password.'
+                : 'Sign in with your registered mobile number and password.'
               : 'First-time setup: create the Super Admin account to initialize the billing platform.'}
           </Typography>
 

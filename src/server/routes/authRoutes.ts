@@ -1,5 +1,5 @@
-import { Router, type NextFunction, type Request, type Response } from 'express';
-import { ProviderModel, SessionModel, UserModel, WorkerModel, type UserRole } from '../db/models';
+import { Router } from 'express';
+import { ProviderModel, SessionModel, UserModel, WorkerModel } from '../db/models';
 import {
   authenticateRequest,
   clearSessionCookie,
@@ -153,12 +153,7 @@ router.post('/setup', loginRateLimiter, async (req, res, next) => {
   }
 });
 
-async function handleLogin(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-  allowedRoles: UserRole[]
-) {
+router.post('/login', loginRateLimiter, async (req, res, next) => {
   try {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -185,10 +180,6 @@ async function handleLogin(
       }
       await user.save();
       return res.status(401).json({ error: 'Invalid phone number or password' });
-    }
-
-    if (!allowedRoles.includes(user.role)) {
-      return res.status(403).json({ error: 'Use the sign-in page for your account type' });
     }
 
     if (!user.isActive) {
@@ -251,14 +242,7 @@ async function handleLogin(
   } catch (err) {
     return next(err);
   }
-}
-
-router.post('/login', loginRateLimiter, (req, res, next) =>
-  handleLogin(req, res, next, ['PROVIDER_ADMIN', 'WORKER'])
-);
-router.post('/superadmin/login', loginRateLimiter, (req, res, next) =>
-  handleLogin(req, res, next, ['SUPER_ADMIN'])
-);
+});
 
 router.post('/logout', async (req, res, next) => {
   try {

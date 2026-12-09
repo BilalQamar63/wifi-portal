@@ -19,11 +19,15 @@ import { requireAuth } from '../policies/authMiddleware';
 import { createRateLimiter } from '../security/rateLimit';
 import { generateSecureToken, hashPassword, sha256Hex } from '../security/crypto';
 import {
+  adjustInvoiceSchema,
+  allocateCreditSchema,
   areaSchema,
   cashHandoverDecisionSchema,
   completeUploadSchema,
   createCustomerSchema,
   createWorkerSchema,
+  generateCustomerInvoiceSchema,
+  recordCustomerPaymentSchema,
   rejectPaymentSchema,
   reversePaymentSchema,
   submitSettlementPaymentSchema,
@@ -36,9 +40,15 @@ import {
   getCustomerFullFinancialProfile,
   getProviderDashboardData,
 } from '../aggregations/dashboardAggregations';
-import { generateMonthlyInvoices } from '../services/billingService';
+import {
+  adjustOrCancelCustomerInvoice,
+  generateCustomerBillingInvoices,
+  generateMonthlyInvoices,
+} from '../services/billingService';
 import {
   addAuthorizedPaymentAttachment,
+  allocateCustomerAvailableCredit,
+  recordProviderCustomerPayment,
   rejectCustomerPayment,
   removeAuthorizedPaymentAttachment,
   removeCustomerPaymentReceipt,
@@ -49,10 +59,7 @@ import {
   decideCashHandover,
   getWorkerCustodySummary,
 } from '../services/cashCollectionService';
-import {
-  getProviderSettlementPaymentInstructions,
-  submitProviderSettlementPayment,
-} from '../services/settlementService';
+import { submitProviderSettlementPayment } from '../services/settlementService';
 import { createNotification, recordAuditLog } from '../services/auditAndNotify';
 import {
   consumeAndVerifyUploadTicket,
@@ -63,7 +70,12 @@ import {
   toAssetMetadata,
 } from '../services/mediaService';
 import { generateAuthorizedAssetUrl } from '../../lib/storage/delivery.service';
-import { getCurrentBillingPeriod } from '../../lib/utils/timezone';
+import {
+  buildInvoiceNumber,
+  computeCustomerCycleDates,
+  getBillingCycleAnchorDay,
+  getCurrentBillingPeriod,
+} from '../../lib/utils/timezone';
 import { toPaisa } from '../../lib/utils/money';
 
 const router = Router();
@@ -203,7 +215,7 @@ router.patch('/areas/:id', async (req, res, next) => {
     const area = await AreaModel.findOneAndUpdate(
       { _id: req.params.id, providerId },
       { $set: parsed.data },
-      { returnDocument: 'after' }
+      { new: true }
     ).lean();
     if (!area) return res.status(404).json({ error: 'Area not found' });
     return res.json({
@@ -475,7 +487,7 @@ router.get('/customers', async (req, res, next) => {
         AreaModel.find({ providerId }).select('name').lean(),
         WorkerModel.find({ providerId }).select('name assignedAreaIds').lean(),
         InvoiceModel.aggregate([
-          { $match: { providerId } },
+          { $match: { providerId, status: { $ne: 'CANCELLED' } } },
           {
             $lookup: {
               from: 'paymentallocations',
@@ -555,8 +567,14 @@ router.get('/customers', async (req, res, next) => {
         address: c.address,
         areaId: areaKey,
         areaName: areaMap.get(areaKey) || '',
+        serviceType: c.serviceType || 'WIFI',
         packageSpeed: c.packageSpeed,
         monthlyPricePaisa: c.monthlyPricePaisa,
+        billingStartDate: c.billingStartDate,
+        billingCycleAnchorDay: getBillingCycleAnchorDay(
+          c.billingStartDate,
+          c.billingCycleAnchorDay
+        ),
         dueDay: c.dueDay,
         currentOutstandingPaisa: outstandingMap.get(cid) || 0,
         lastPaymentAt: lastPay?.lastPaymentAt || null,
@@ -610,6 +628,19 @@ router.post('/customers', async (req, res, next) => {
     const area = await AreaModel.findOne({ _id: parsed.data.areaId, providerId }).lean();
     if (!area) return res.status(400).json({ error: 'Selected area does not belong to your provider' });
 
+    if (parsed.data.assignedWorkerIds.length > 0) {
+      const validWorkers = await WorkerModel.countDocuments({
+        _id: { $in: parsed.data.assignedWorkerIds },
+        providerId,
+      });
+      if (validWorkers !== parsed.data.assignedWorkerIds.length) {
+        return res.status(400).json({ error: 'Invalid worker selection' });
+      }
+    }
+
+    const startDate = new Date(parsed.data.billingStartDate);
+    const anchorDay = getBillingCycleAnchorDay(startDate, parsed.data.billingCycleAnchorDay);
+
     const rawPortalToken = generateSecureToken(24);
     const portalTokenHash = sha256Hex(rawPortalToken);
 
@@ -618,17 +649,22 @@ router.post('/customers', async (req, res, next) => {
       areaId: area._id,
       name: parsed.data.name,
       phone: parsed.data.phone,
+      alternatePhone: parsed.data.alternatePhone || '',
       address: parsed.data.address,
+      serviceType: parsed.data.serviceType || 'WIFI',
       packageSpeed: parsed.data.packageSpeed,
       monthlyPricePaisa: toPaisa(parsed.data.monthlyPricePkr),
-      billingStartDate: new Date(parsed.data.billingStartDate),
+      billingStartDate: startDate,
+      billingCycleAnchorDay: anchorDay,
       dueDay: parsed.data.dueDay,
+      graceDays: parsed.data.graceDays ?? null,
       assignedWorkerIds: parsed.data.assignedWorkerIds,
       portalTokenHash,
       status: parsed.data.status,
+      deactivatedAt: parsed.data.status === 'INACTIVE' ? new Date() : null,
     });
 
-    // Generate current month's invoice if billingStartDate <= end of current month
+    // Generate current month's invoice if active & billingStartDate <= end of current month
     await generateMonthlyInvoices({
       providerId,
       billingPeriod: getCurrentBillingPeriod(),
@@ -675,22 +711,148 @@ router.patch('/customers/:id', async (req, res, next) => {
     }
     if (parsed.data.name) customer.name = parsed.data.name;
     if (parsed.data.phone) customer.phone = parsed.data.phone;
+    if (parsed.data.alternatePhone !== undefined) customer.alternatePhone = parsed.data.alternatePhone;
     if (parsed.data.address) customer.address = parsed.data.address;
+    if (parsed.data.serviceType) customer.serviceType = parsed.data.serviceType;
     if (parsed.data.packageSpeed) customer.packageSpeed = parsed.data.packageSpeed;
     if (parsed.data.monthlyPricePkr !== undefined) {
       // Updating monthly price NEVER mutates previously issued historical invoices
       customer.monthlyPricePaisa = toPaisa(parsed.data.monthlyPricePkr);
     }
+    if (parsed.data.billingCycleAnchorDay !== undefined) {
+      customer.billingCycleAnchorDay = parsed.data.billingCycleAnchorDay;
+    }
     if (parsed.data.dueDay !== undefined) customer.dueDay = parsed.data.dueDay;
+    if (parsed.data.graceDays !== undefined) customer.graceDays = parsed.data.graceDays;
     if (parsed.data.assignedWorkerIds) {
+      if (parsed.data.assignedWorkerIds.length > 0) {
+        const validWorkers = await WorkerModel.countDocuments({
+          _id: { $in: parsed.data.assignedWorkerIds },
+          providerId,
+        });
+        if (validWorkers !== parsed.data.assignedWorkerIds.length) {
+          return res.status(400).json({ error: 'Invalid worker selection' });
+        }
+      }
       customer.assignedWorkerIds = parsed.data.assignedWorkerIds.map((id) => new Types.ObjectId(id));
     }
-    if (parsed.data.status) customer.status = parsed.data.status;
+    if (parsed.data.status) {
+      customer.status = parsed.data.status;
+      if (parsed.data.status === 'INACTIVE') {
+        customer.deactivatedAt = customer.deactivatedAt || new Date();
+      } else if (parsed.data.status === 'ACTIVE') {
+        customer.deactivatedAt = null;
+      }
+    }
 
     await customer.save();
     return res.json({ id: String(customer._id), status: customer.status });
   } catch (err) {
     return next(err);
+  }
+});
+
+router.post('/customers/:id/payments', async (req, res) => {
+  try {
+    const parsed = recordCustomerPaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid payment' });
+    }
+    const result = await recordProviderCustomerPayment({
+      providerId: req.auth!.providerId!,
+      customerId: req.params.id,
+      actorUserId: req.auth!.userId,
+      amountPaisa: toPaisa(parsed.data.amountPkr),
+      paymentMethod: parsed.data.paymentMethod,
+      collectedByWorkerId: parsed.data.collectedByWorkerId || null,
+      targetBillingPeriod: parsed.data.targetBillingPeriod || null,
+      selectedInvoiceIds: parsed.data.selectedInvoiceIds,
+      transactionReference: parsed.data.transactionReference,
+      notes: parsed.data.notes,
+      idempotencyKey: parsed.data.idempotencyKey,
+      ipAddress: req.ip || '',
+      userAgent: req.headers['user-agent'] || '',
+    });
+    return res.status(201).json({
+      paymentId: String(result.payment._id),
+      duplicate: result.duplicate,
+      unallocatedCreditPaisa: result.unallocatedCreditPaisa,
+      allocations: result.allocations,
+    });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to record payment' });
+  }
+});
+
+router.post('/customers/:id/allocate-credit', async (req, res) => {
+  try {
+    const parsed = allocateCreditSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input' });
+    }
+    const result = await allocateCustomerAvailableCredit({
+      providerId: req.auth!.providerId!,
+      customerId: req.params.id,
+      actorUserId: req.auth!.userId,
+      selectedInvoiceIds: parsed.data.selectedInvoiceIds,
+      maxAmountPaisa: parsed.data.amountPkr ? toPaisa(parsed.data.amountPkr) : undefined,
+      ipAddress: req.ip || '',
+      userAgent: req.headers['user-agent'] || '',
+    });
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to allocate credit' });
+  }
+});
+
+router.post('/customers/:id/invoices/generate', async (req, res) => {
+  try {
+    const parsed = generateCustomerInvoiceSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid period' });
+    }
+    const result = await generateCustomerBillingInvoices({
+      providerId: req.auth!.providerId!,
+      customerId: req.params.id,
+      billingPeriod: parsed.data.billingPeriod,
+      cycleStartDate: parsed.data.cycleStartDate,
+      monthsAhead: parsed.data.monthsAhead,
+      actorUserId: req.auth!.userId,
+      actorRole: 'PROVIDER_ADMIN',
+    });
+    return res.status(201).json(result);
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to generate invoice' });
+  }
+});
+
+router.patch('/invoices/:invoiceId/adjust', async (req, res) => {
+  try {
+    const parsed = adjustInvoiceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid adjustment' });
+    }
+    const invoice = await adjustOrCancelCustomerInvoice({
+      providerId: req.auth!.providerId!,
+      invoiceId: req.params.invoiceId,
+      action: parsed.data.action,
+      adjustmentPaisa:
+        parsed.data.action === 'ADJUST' ? Math.round((parsed.data.adjustmentPkr || 0) * 100) : 0,
+      reason: parsed.data.reason,
+      actorUserId: req.auth!.userId,
+      actorRole: 'PROVIDER_ADMIN',
+      ipAddress: req.ip || '',
+      userAgent: req.headers['user-agent'] || '',
+    });
+    return res.json({
+      id: String(invoice._id),
+      status: invoice.status,
+      amountDuePaisa: invoice.amountDuePaisa,
+      adjustmentPaisa: invoice.adjustmentPaisa,
+      adjustmentReason: invoice.adjustmentReason,
+    });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to update invoice' });
   }
 });
 
@@ -703,7 +865,7 @@ router.post('/customers/:id/portal-link', async (req, res, next) => {
     const updated = await CustomerModel.findOneAndUpdate(
       { _id: req.params.id, providerId },
       { $set: { portalTokenHash: tokenHash, portalTokenRevokedAt: null } },
-      { returnDocument: 'after' }
+      { new: true }
     ).lean();
     if (!updated) return res.status(404).json({ error: 'Customer not found' });
 
@@ -728,7 +890,7 @@ router.delete('/customers/:id/portal-link', async (req, res, next) => {
     const updated = await CustomerModel.findOneAndUpdate(
       { _id: req.params.id, providerId },
       { $set: { portalTokenHash: null, portalTokenRevokedAt: new Date() } },
-      { returnDocument: 'after' }
+      { new: true }
     ).lean();
     if (!updated) return res.status(404).json({ error: 'Customer not found' });
     return res.json({ revoked: true });
@@ -754,7 +916,7 @@ router.get('/invoices', async (req, res, next) => {
     const invoices = await InvoiceModel.find(match)
       .sort({ billingPeriod: -1, createdAt: -1 })
       .limit(200)
-      .populate('customerId', 'name phone areaId')
+      .populate('customerId', 'name phone areaId billingStartDate billingCycleAnchorDay dueDay graceDays')
       .lean();
 
     const invoiceIds = invoices.map((i) => i._id);
@@ -766,18 +928,38 @@ router.get('/invoices', async (req, res, next) => {
 
     return res.json({
       invoices: invoices.map((inv) => {
-        const paidPaisa = paidMap.get(String(inv._id)) || 0;
-        const cust = inv.customerId as unknown as { _id?: any; name?: string; phone?: string };
+        const id = String(inv._id);
+        const paidPaisa = paidMap.get(id) || 0;
+        const cust = inv.customerId as unknown as {
+          _id?: any;
+          name?: string;
+          phone?: string;
+          billingStartDate?: Date;
+          billingCycleAnchorDay?: number | null;
+          dueDay?: number;
+          graceDays?: number | null;
+        };
+        const cycle = computeCustomerCycleDates({
+          billingPeriod: inv.billingPeriod,
+          anchorDay: cust?.billingCycleAnchorDay,
+          billingStartDate: cust?.billingStartDate,
+          dueDay: cust?.dueDay,
+          graceDays: cust?.graceDays,
+        });
         return {
-          id: String(inv._id),
+          id,
+          invoiceNumber: inv.invoiceNumber || buildInvoiceNumber(inv.billingPeriod, id),
           customerId: String(cust?._id || inv.customerId),
           customerName: cust?.name || '',
           customerPhone: cust?.phone || '',
           billingPeriod: inv.billingPeriod,
+          periodStartDate: inv.periodStartDate || cycle.periodStartDate,
+          periodEndDate: inv.periodEndDate || cycle.periodEndDate,
           packageSpeedSnapshot: inv.packageSpeedSnapshot,
           amountDuePaisa: inv.amountDuePaisa,
           paidPaisa,
-          remainingPaisa: Math.max(0, inv.amountDuePaisa - paidPaisa),
+          remainingPaisa:
+            inv.status === 'CANCELLED' ? 0 : Math.max(0, inv.amountDuePaisa - paidPaisa),
           dueDate: inv.dueDate,
           status: inv.status,
         };
@@ -1384,13 +1566,12 @@ router.get('/reports', async (req, res, next) => {
 router.get('/settlements', async (req, res, next) => {
   try {
     const providerId = req.auth!.providerId!;
-    const [invoices, payments, paymentInstructions] = await Promise.all([
+    const [invoices, payments] = await Promise.all([
       ProviderSettlementInvoiceModel.find({ providerId }).sort({ createdAt: -1 }).lean(),
       ProviderSettlementPaymentModel.find({ providerId })
         .sort({ createdAt: -1 })
         .populate('settlementInvoiceId', 'billingPeriod description')
         .lean(),
-      getProviderSettlementPaymentInstructions(providerId),
     ]);
 
     const verifiedPaidByInvoice = new Map<string, number>();
@@ -1404,7 +1585,6 @@ router.get('/settlements', async (req, res, next) => {
     }
 
     return res.json({
-      paymentInstructions,
       invoices: invoices.map((inv) => {
         const paidPaisa = verifiedPaidByInvoice.get(String(inv._id)) || 0;
         const netDuePaisa = Math.max(0, inv.amountDuePaisa + (inv.adjustmentPaisa || 0));

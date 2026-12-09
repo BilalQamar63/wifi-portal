@@ -45,12 +45,8 @@ export const SuperAdminProvidersPage: React.FC = () => {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [monthlySoftwareFeePkr, setMonthlySoftwareFeePkr] = useState('');
   const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE' | 'SUSPENDED'>('ACTIVE');
   const [formError, setFormError] = useState('');
-  const [feeEditTarget, setFeeEditTarget] = useState<any>(null);
-  const [feeEditPkr, setFeeEditPkr] = useState('');
-  const [feeEditError, setFeeEditError] = useState('');
 
   const { data, isLoading } = useGetSuperAdminProvidersQuery({
     search,
@@ -59,24 +55,17 @@ export const SuperAdminProvidersPage: React.FC = () => {
     limit: 15,
   });
   const [createProvider, { isLoading: creating }] = useCreateProviderMutation();
-  const [updateProvider, { isLoading: updatingFee }] = useUpdateProviderMutation();
+  const [updateProvider] = useUpdateProviderMutation();
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
     try {
-      await createProvider({
-        name,
-        phone,
-        password,
-        status,
-        monthlySoftwareFeePkr: Number(monthlySoftwareFeePkr),
-      }).unwrap();
+      await createProvider({ name, phone, password, status }).unwrap();
       setCreateOpen(false);
       setName('');
       setPhone('');
       setPassword('');
-      setMonthlySoftwareFeePkr('');
     } catch (err: any) {
       setFormError(err?.data?.error || 'Failed to create provider');
     }
@@ -85,21 +74,6 @@ export const SuperAdminProvidersPage: React.FC = () => {
   const handleStatusToggle = async (p: any) => {
     const nextStatus = p.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
     await updateProvider({ id: p.id, body: { status: nextStatus } });
-  };
-
-  const handleFeeUpdate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!feeEditTarget) return;
-    setFeeEditError('');
-    try {
-      await updateProvider({
-        id: feeEditTarget.id,
-        body: { monthlySoftwareFeePkr: Number(feeEditPkr) },
-      }).unwrap();
-      setFeeEditTarget(null);
-    } catch (err: any) {
-      setFeeEditError(err?.data?.error || 'Failed to update monthly software fee');
-    }
   };
 
   return (
@@ -163,9 +137,8 @@ export const SuperAdminProvidersPage: React.FC = () => {
                       <TableCell>Phone</TableCell>
                       <TableCell align="right">Customers</TableCell>
                       <TableCell align="right">Workers</TableCell>
-                      <TableCell align="right">Monthly Software Fee</TableCell>
-                      <TableCell align="right">Paid This Month</TableCell>
-                      <TableCell align="right">Due This Month</TableCell>
+                      <TableCell align="right">Settlement Billed</TableCell>
+                      <TableCell align="right">Settlement Due</TableCell>
                       <TableCell>Status</TableCell>
                       <TableCell>Created</TableCell>
                       <TableCell align="right">Actions</TableCell>
@@ -179,12 +152,7 @@ export const SuperAdminProvidersPage: React.FC = () => {
                         <TableCell align="right" className="tabular-nums">{p.totalCustomers}</TableCell>
                         <TableCell align="right" className="tabular-nums">{p.totalWorkers}</TableCell>
                         <TableCell align="right" className="tabular-nums" sx={{ color: '#0F172A', fontWeight: 600 }}>
-                          {p.monthlySoftwareFeePaisa == null
-                            ? 'Not set'
-                            : formatPkr(p.monthlySoftwareFeePaisa)}
-                        </TableCell>
-                        <TableCell align="right" className="tabular-nums" sx={{ color: '#15803D' }}>
-                          {formatPkr(p.settlementPaidPaisa)}
+                          {formatPkr(p.settlementBilledPaisa)}
                         </TableCell>
                         <TableCell align="right" className="tabular-nums" sx={{ color: '#B45309' }}>
                           {formatPkr(p.settlementOutstandingPaisa)}
@@ -202,19 +170,6 @@ export const SuperAdminProvidersPage: React.FC = () => {
                               onClick={() => navigate(`/superadmin/providers/${p.id}`)}
                             >
                               Stats
-                            </Button>
-                            <Button
-                              size="small"
-                              onClick={() => {
-                                setFeeEditTarget(p);
-                                setFeeEditPkr(
-                                  p.monthlySoftwareFeePaisa == null
-                                    ? ''
-                                    : String(p.monthlySoftwareFeePaisa / 100)
-                                );
-                              }}
-                            >
-                              {p.monthlySoftwareFeePaisa == null ? 'Set Fee' : 'Edit Fee'}
                             </Button>
                             <Button
                               size="small"
@@ -273,18 +228,6 @@ export const SuperAdminProvidersPage: React.FC = () => {
               fullWidth
             />
             <TextField
-              label="Negotiated Monthly Software Fee (PKR)"
-              type="number"
-              value={monthlySoftwareFeePkr}
-              onChange={(e) => setMonthlySoftwareFeePkr(e.target.value)}
-              slotProps={{ htmlInput: { min: 0.01, step: 0.01 } }}
-              required
-              fullWidth
-            />
-            <Typography variant="caption" color="text.secondary">
-              Active providers are invoiced automatically for the current month, due on the 25th.
-            </Typography>
-            <TextField
               select
               label="Account Status"
               value={status}
@@ -303,43 +246,6 @@ export const SuperAdminProvidersPage: React.FC = () => {
             <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
             <Button type="submit" variant="contained" disabled={creating}>
               {creating ? 'Creating...' : 'Create Provider'}
-            </Button>
-          </DialogActions>
-        </form>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(feeEditTarget)}
-        onClose={() => setFeeEditTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
-        <form onSubmit={handleFeeUpdate}>
-          <DialogTitle>
-            {feeEditTarget?.monthlySoftwareFeePaisa == null ? 'Set' : 'Edit'} Monthly Software Fee
-          </DialogTitle>
-          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
-            {feeEditError && <Alert severity="error">{feeEditError}</Alert>}
-            <Typography variant="body2" color="text.secondary">
-              {feeEditTarget?.name}
-            </Typography>
-            <TextField
-              label="Negotiated Monthly Software Fee (PKR)"
-              type="number"
-              value={feeEditPkr}
-              onChange={(e) => setFeeEditPkr(e.target.value)}
-              slotProps={{ htmlInput: { min: 0.01, step: 0.01 } }}
-              required
-              fullWidth
-            />
-            <Typography variant="caption" color="text.secondary">
-              If this month's invoice has already been issued, the new fee applies next month.
-            </Typography>
-          </DialogContent>
-          <DialogActions sx={{ px: 3, pb: 2 }}>
-            <Button onClick={() => setFeeEditTarget(null)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={updatingFee}>
-              {updatingFee ? 'Saving...' : 'Save Fee'}
             </Button>
           </DialogActions>
         </form>

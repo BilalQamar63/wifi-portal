@@ -19,10 +19,6 @@ export const billingApi = baseApi.injectEndpoints({
       query: (body) => ({ url: '/auth/login', method: 'POST', body }),
       invalidatesTags: ['Auth', 'Notifications'],
     }),
-    superAdminLogin: builder.mutation<{ user: AuthUser }, { phone: string; password: string }>({
-      query: (body) => ({ url: '/auth/superadmin/login', method: 'POST', body }),
-      invalidatesTags: ['Auth', 'Notifications'],
-    }),
     logout: builder.mutation<{ ok: boolean }, void>({
       query: () => ({ url: '/auth/logout', method: 'POST' }),
       invalidatesTags: ['Auth'],
@@ -52,8 +48,9 @@ export const billingApi = baseApi.injectEndpoints({
     }),
 
     // Super Admin
-    getSuperAdminDashboard: builder.query<any, void>({
-      query: () => '/superadmin/dashboard',
+    getSuperAdminDashboard: builder.query<any, string | void>({
+      query: (period) =>
+        period ? `/superadmin/dashboard?billingPeriod=${encodeURIComponent(period)}` : '/superadmin/dashboard',
       providesTags: ['SuperAdmin'],
     }),
     getSuperAdminProviders: builder.query<
@@ -71,25 +68,20 @@ export const billingApi = baseApi.injectEndpoints({
       query: ({ id, body }) => ({ url: `/superadmin/providers/${id}`, method: 'PATCH', body }),
       invalidatesTags: ['Providers', 'SuperAdmin'],
     }),
-    getProviderSummary: builder.query<any, { id: string }>({
-      query: ({ id }) => `/superadmin/providers/${id}/summary`,
+    getProviderSummary: builder.query<any, { id: string; billingPeriod?: string }>({
+      query: ({ id, billingPeriod }) =>
+        billingPeriod
+          ? `/superadmin/providers/${id}/summary?billingPeriod=${encodeURIComponent(billingPeriod)}`
+          : `/superadmin/providers/${id}/summary`,
       providesTags: ['Providers'],
     }),
     getSuperAdminSettlements: builder.query<any, void>({
       query: () => '/superadmin/settlements',
       providesTags: ['Settlements'],
     }),
-    getSuperAdminPaymentSettings: builder.query<any, void>({
-      query: () => '/superadmin/payment-settings',
-      providesTags: ['Settlements'],
-    }),
-    updateSuperAdminPaymentSettings: builder.mutation<any, any>({
-      query: (body) => ({
-        url: '/superadmin/payment-settings',
-        method: 'PUT',
-        body,
-      }),
-      invalidatesTags: ['Settlements'],
+    createSettlementInvoice: builder.mutation<any, any>({
+      query: (body) => ({ url: '/superadmin/settlements', method: 'POST', body }),
+      invalidatesTags: ['Settlements', 'SuperAdmin'],
     }),
     adjustSettlementInvoice: builder.mutation<any, { id: string; body: any }>({
       query: ({ id, body }) => ({
@@ -185,6 +177,68 @@ export const billingApi = baseApi.injectEndpoints({
       query: (body) => ({ url: '/provider/invoices/generate', method: 'POST', body }),
       invalidatesTags: ['Invoices', 'Customers', 'CustomerDetail', 'ProviderDashboard'],
     }),
+    recordProviderCustomerPayment: builder.mutation<
+      any,
+      {
+        customerId: string;
+        amountPkr: number;
+        paymentMethod: string;
+        collectedByWorkerId?: string | null;
+        targetBillingPeriod?: string | null;
+        selectedInvoiceIds?: string[];
+        transactionReference?: string;
+        notes?: string;
+        idempotencyKey?: string;
+      }
+    >({
+      query: ({ customerId, ...body }) => ({
+        url: `/provider/customers/${customerId}/payments`,
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: [
+        'CustomerDetail',
+        'Customers',
+        'Invoices',
+        'Payments',
+        'Workers',
+        'ProviderDashboard',
+        'Notifications',
+      ],
+    }),
+    allocateCustomerCredit: builder.mutation<
+      any,
+      { customerId: string; selectedInvoiceIds?: string[]; amountPkr?: number }
+    >({
+      query: ({ customerId, ...body }) => ({
+        url: `/provider/customers/${customerId}/allocate-credit`,
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: ['CustomerDetail', 'Customers', 'Invoices', 'ProviderDashboard'],
+    }),
+    generateCustomerInvoice: builder.mutation<
+      any,
+      { customerId: string; billingPeriod?: string; cycleStartDate?: string; monthsAhead?: number }
+    >({
+      query: ({ customerId, ...body }) => ({
+        url: `/provider/customers/${customerId}/invoices/generate`,
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: ['CustomerDetail', 'Customers', 'Invoices', 'ProviderDashboard'],
+    }),
+    adjustCustomerInvoice: builder.mutation<
+      any,
+      { invoiceId: string; action: 'ADJUST' | 'CANCEL'; adjustmentPkr?: number; reason: string }
+    >({
+      query: ({ invoiceId, ...body }) => ({
+        url: `/provider/invoices/${invoiceId}/adjust`,
+        method: 'PATCH',
+        body,
+      }),
+      invalidatesTags: ['CustomerDetail', 'Customers', 'Invoices', 'ProviderDashboard'],
+    }),
     getProviderPayments: builder.query<any, Record<string, any>>({
       query: (params) => ({ url: '/provider/payments', params }),
       providesTags: ['Payments'],
@@ -265,8 +319,8 @@ export const billingApi = baseApi.injectEndpoints({
         paymentMethod: string;
         transactionReference: string;
         notes?: string;
-        uploadTicketId: string;
-        publicId: string;
+        uploadTicketId?: string;
+        publicId?: string;
       }
     >({
       query: (body) => ({
@@ -442,7 +496,6 @@ export const {
   useGetAuthStatusQuery,
   useSetupPlatformMutation,
   useLoginMutation,
-  useSuperAdminLoginMutation,
   useLogoutMutation,
   useChangePasswordMutation,
   useGetNotificationsQuery,
@@ -454,8 +507,7 @@ export const {
   useUpdateProviderMutation,
   useGetProviderSummaryQuery,
   useGetSuperAdminSettlementsQuery,
-  useGetSuperAdminPaymentSettingsQuery,
-  useUpdateSuperAdminPaymentSettingsMutation,
+  useCreateSettlementInvoiceMutation,
   useAdjustSettlementInvoiceMutation,
   useVerifySettlementPaymentMutation,
   useRejectSettlementPaymentMutation,
@@ -477,6 +529,10 @@ export const {
   useRevokeCustomerPortalLinkMutation,
   useGetProviderInvoicesQuery,
   useGenerateInvoicesMutation,
+  useRecordProviderCustomerPaymentMutation,
+  useAllocateCustomerCreditMutation,
+  useGenerateCustomerInvoiceMutation,
+  useAdjustCustomerInvoiceMutation,
   useGetProviderPaymentsQuery,
   useVerifyCustomerPaymentMutation,
   useRejectCustomerPaymentMutation,

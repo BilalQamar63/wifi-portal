@@ -12,16 +12,21 @@ import {
   ProviderModel,
   ProviderSettlementInvoiceModel,
   ReceiptAttachmentModel,
-  SuperAdminPaymentSettingsModel,
   UploadTicketModel,
   UserModel,
   WorkerModel,
 } from './db/models';
-import { hashPassword, sha256Hex, verifyPassword } from './security/crypto';
 import { canWorkerAccessCustomer } from './policies/authMiddleware';
-import { generateMonthlyInvoices } from './services/billingService';
+import { hashPassword, sha256Hex, verifyPassword } from './security/crypto';
+import {
+  adjustOrCancelCustomerInvoice,
+  generateCustomerBillingInvoices,
+  generateMonthlyInvoices,
+} from './services/billingService';
 import {
   addAuthorizedPaymentAttachment,
+  allocateCustomerAvailableCredit,
+  recordProviderCustomerPayment,
   rejectCustomerPayment,
   removeCustomerPaymentReceipt,
   replaceCustomerPaymentReceipt,
@@ -31,9 +36,6 @@ import {
 } from './services/paymentService';
 import {
   createSettlementInvoice,
-  decideSettlementPayment,
-  getProviderSettlementPaymentInstructions,
-  generateMonthlyProviderSettlementInvoices,
   submitProviderSettlementPayment,
 } from './services/settlementService';
 import {
@@ -48,12 +50,8 @@ import {
   getProviderSingleSummaryForSuperAdmin,
   getSuperAdminDashboardData,
 } from './aggregations/dashboardAggregations';
-import {
-  computeDueDateForPeriod,
-  getCurrentBillingPeriod,
-  listRecentPeriods,
-} from '../lib/utils/timezone';
 import type { DeliveryType, VerifiedCloudinaryAsset } from '../lib/storage/storage.types';
+import { addMonthsToBillingPeriod, getCurrentBillingPeriod } from '../lib/utils/timezone';
 
 let replSet: MongoMemoryReplSet;
 
@@ -137,7 +135,6 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
     phone: '923000000002',
     supportPhone: '923000000002',
     userId: pAUser._id,
-    createdBySuperAdminId: superAdmin._id,
     status: 'ACTIVE',
   });
   pAUser.providerId = pA._id;
@@ -155,72 +152,10 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
     phone: '923000000003',
     supportPhone: '923000000003',
     userId: pBUser._id,
-    createdBySuperAdminId: superAdmin._id,
     status: 'ACTIVE',
   });
   pBUser.providerId = pB._id;
   await pBUser.save();
-
-  const otherSuperAdmin = await UserModel.create({
-    name: 'Other Super Admin',
-    phone: '923000000004',
-    passwordHash: pwHash,
-    role: 'SUPER_ADMIN',
-    isActive: true,
-  });
-  const otherProviderUser = await UserModel.create({
-    name: 'Other Provider Admin',
-    phone: '923000000005',
-    passwordHash: pwHash,
-    role: 'PROVIDER_ADMIN',
-    isActive: true,
-  });
-  const otherProvider = await ProviderModel.create({
-    name: 'Other Provider',
-    phone: '923000000005',
-    supportPhone: '923000000005',
-    userId: otherProviderUser._id,
-    createdBySuperAdminId: otherSuperAdmin._id,
-    status: 'ACTIVE',
-  });
-  await SuperAdminPaymentSettingsModel.create([
-    {
-      superAdminUserId: superAdmin._id,
-      paymentMethods: [
-        {
-          method: 'JAZZCASH',
-          accountTitle: 'Platform Account',
-          accountNumber: '03001234567',
-          instructions: 'Use the invoice month as the payment note.',
-        },
-      ],
-    },
-    {
-      superAdminUserId: otherSuperAdmin._id,
-      paymentMethods: [
-        {
-          method: 'EASYPAISA',
-          accountTitle: 'Other Platform Account',
-          accountNumber: '03007654321',
-          instructions: '',
-        },
-      ],
-    },
-  ]);
-  const providerPaymentInstructions = await getProviderSettlementPaymentInstructions(pA._id);
-  assert.equal(providerPaymentInstructions.length, 1);
-  assert.equal(providerPaymentInstructions[0].method, 'JAZZCASH');
-  assert.deepEqual(
-    await getProviderSettlementPaymentInstructions(otherProvider._id),
-    [
-      {
-        method: 'EASYPAISA',
-        accountTitle: 'Other Platform Account',
-        accountNumber: '03007654321',
-        instructions: '',
-      },
-    ]
-  );
 
   const areaA1 = await AreaModel.create({ providerId: pA._id, name: 'Zone 1', status: 'ACTIVE' });
   const areaA2 = await AreaModel.create({ providerId: pA._id, name: 'Zone 2', status: 'ACTIVE' });
@@ -258,14 +193,12 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
     portalTokenHash: sha256Hex(crypto.randomBytes(16).toString('hex')),
     status: 'ACTIVE',
   });
-  assert.equal(
-    await canWorkerAccessCustomer(worker1._id, pA._id, {
-      providerId: pA._id,
-      areaId: { _id: areaA1._id },
-      assignedWorkerIds: [],
-    }),
-    true
-  );
+  const populatedCustA1 = await CustomerModel.findById(custA1._id)
+    .populate('areaId', 'name')
+    .lean();
+  assert.ok(populatedCustA1);
+  assert.equal(await canWorkerAccessCustomer(worker1._id, pA._id, custA1), true);
+  assert.equal(await canWorkerAccessCustomer(worker1._id, pA._id, populatedCustA1), true);
 
   const custA2 = await CustomerModel.create({
     providerId: pA._id,
@@ -327,6 +260,87 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
   });
   const invDec = await InvoiceModel.findOne({ customerId: custA1._id, billingPeriod: '2026-12' }).lean();
   assert.equal(invDec?.amountDuePaisa, 250000);
+
+  const futureOnlyCustomer = await CustomerModel.create({
+    providerId: pA._id,
+    areaId: areaA1._id,
+    name: 'Future Bill Customer',
+    phone: '923330000004',
+    address: 'House 4',
+    packageSpeed: '20 Mbps',
+    monthlyPricePaisa: 200000,
+    billingStartDate: new Date(Date.UTC(2026, 0, 1)),
+    dueDay: 15,
+    status: 'ACTIVE',
+  });
+  const [currentYear, currentMonth] = getCurrentBillingPeriod().split('-').map(Number);
+  const futureBillingPeriod =
+    currentMonth === 12
+      ? `${currentYear + 1}-01`
+      : `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+  await InvoiceModel.create({
+    providerId: pA._id,
+    customerId: futureOnlyCustomer._id,
+    billingPeriod: futureBillingPeriod,
+    packageSpeedSnapshot: futureOnlyCustomer.packageSpeed,
+    monthlyPricePaisa: futureOnlyCustomer.monthlyPricePaisa,
+    amountDuePaisa: futureOnlyCustomer.monthlyPricePaisa,
+    dueDate: new Date(Date.UTC(currentYear, currentMonth, 15)),
+    status: 'PENDING',
+  });
+  await assert.rejects(
+    () =>
+      recordWorkerCashCollection({
+        providerId: pA._id,
+        workerId: worker1._id,
+        actorUserId: workerUser._id,
+        customerId: String(futureOnlyCustomer._id),
+        amountPaisa: 200000,
+        targetBillingPeriod: futureBillingPeriod,
+      }),
+    /No current or past-due bills are available/
+  );
+  const anchorChangePeriod = addMonthsToBillingPeriod(futureBillingPeriod, 1);
+  const followingAnchorPeriod = addMonthsToBillingPeriod(anchorChangePeriod, 1);
+  await assert.rejects(
+    () =>
+      generateCustomerBillingInvoices({
+        providerId: pA._id,
+        customerId: String(futureOnlyCustomer._id),
+        billingPeriod: anchorChangePeriod,
+        cycleStartDate: `${anchorChangePeriod}-01`,
+        actorUserId: pAUser._id,
+        actorRole: 'PROVIDER_ADMIN',
+      }),
+    /Cycle start date must be after the previous billing cycle ends/
+  );
+  await generateCustomerBillingInvoices({
+    providerId: pA._id,
+    customerId: String(futureOnlyCustomer._id),
+    billingPeriod: anchorChangePeriod,
+    cycleStartDate: `${anchorChangePeriod}-11`,
+    actorUserId: pAUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+  });
+  const anchorChangeInvoice = await InvoiceModel.findOne({
+    customerId: futureOnlyCustomer._id,
+    billingPeriod: anchorChangePeriod,
+  }).lean();
+  assert.equal(anchorChangeInvoice?.periodStartDate?.getUTCDate(), 11);
+  const updatedCycleCustomer = await CustomerModel.findById(futureOnlyCustomer._id).lean();
+  assert.equal(updatedCycleCustomer?.billingCycleAnchorDay, 11);
+  await generateCustomerBillingInvoices({
+    providerId: pA._id,
+    customerId: String(futureOnlyCustomer._id),
+    billingPeriod: followingAnchorPeriod,
+    actorUserId: pAUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+  });
+  const followingInvoice = await InvoiceModel.findOne({
+    customerId: futureOnlyCustomer._id,
+    billingPeriod: followingAnchorPeriod,
+  }).lean();
+  assert.equal(followingInvoice?.periodStartDate?.getUTCDate(), 11);
 
   const verifier = makeFakeVerifier();
 
@@ -576,15 +590,14 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
   assert.equal(prof?.summary.totalOutstandingPaisa, 330000);
 
   // Provider settlement invoice & authenticated Cloudinary settlement receipt upload
-  const historicalSettlementPeriod = listRecentPeriods(2)[1];
   const settlementInv = await createSettlementInvoice({
     providerId: String(pA._id),
-    billingPeriod: historicalSettlementPeriod,
+    billingPeriod: '2026-11',
     description: 'Platform SaaS fee',
     amountDuePaisa: 500000,
     adjustmentPaisa: 0,
     adjustmentReason: '',
-    dueDate: computeDueDateForPeriod(historicalSettlementPeriod, 25),
+    dueDate: new Date(Date.UTC(2026, 10, 25)),
     actorUserId: superAdmin._id,
   });
   const settlementTicket = await issueUploadTicket({
@@ -611,27 +624,6 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
   });
   assert.equal(settlementPay.receiptAsset?.deliveryType, 'authenticated');
   assert.equal(settlementPay.receiptAsset?.publicId, settlementTicket.publicId);
-  const firstSettlementDecision = await decideSettlementPayment({
-    paymentId: String(settlementPay._id),
-    decision: 'VERIFIED',
-    actorUserId: superAdmin._id,
-  });
-  assert.equal(firstSettlementDecision.payment.verificationStatus, 'VERIFIED');
-  const repeatedSettlementDecision = await decideSettlementPayment({
-    paymentId: String(settlementPay._id),
-    decision: 'VERIFIED',
-    actorUserId: superAdmin._id,
-  });
-  assert.equal(repeatedSettlementDecision.alreadyProcessed, true);
-  assert.equal(repeatedSettlementDecision.payment.verificationStatus, 'VERIFIED');
-  const conflictingSettlementDecision = await decideSettlementPayment({
-    paymentId: String(settlementPay._id),
-    decision: 'REJECTED',
-    reason: 'Already approved',
-    actorUserId: superAdmin._id,
-  });
-  assert.equal(conflictingSettlementDecision.alreadyProcessed, true);
-  assert.equal(conflictingSettlementDecision.payment.verificationStatus, 'VERIFIED');
 
   // Worker cannot collect from customer outside assigned area (Zone 2 or Provider B)
   await assert.rejects(
@@ -657,18 +649,6 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
     /not found/
   );
 
-  await assert.rejects(
-    () =>
-      recordWorkerCashCollection({
-        providerId: pA._id,
-        workerId: worker1._id,
-        actorUserId: workerUser._id,
-        customerId: String(custA1._id),
-        amountPaisa: 330001,
-      }),
-    /exceeds outstanding balance/
-  );
-
   // Worker collects Rs 2,500 cash from custA1 (allocated Rs 800 to Nov, Rs 1,700 to Dec)
   await recordWorkerCashCollection({
     providerId: pA._id,
@@ -687,54 +667,19 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
     idempotencyKey: 'idem-1',
   });
   assert.equal(cashDup.duplicate, true);
-
-  const paidPortalPayment = await submitCustomerPortalPayment({
-    customerId: custA1._id,
+  const autoCollectionAllocations = await PaymentAllocationModel.find({
     providerId: pA._id,
-    billingPeriod: '2026-12',
-    paymentMethod: 'JAZZCASH',
-    amountPaisa: 80000,
-    transactionReference: 'JC-PAID-DEC',
-    notes: '',
-    receiptAsset: {
-      storageProvider: 'cloudinary',
-      publicId: 'test/customer-receipts/paid-december',
-      assetId: null,
-      version: null,
-      resourceType: 'image',
-      deliveryType: 'authenticated',
-      format: 'png',
-      mimeType: 'image/png',
-      bytes: 1024,
-      width: null,
-      height: null,
-      uploadedAt: new Date(),
-    },
-  });
-  await verifyCustomerPayment({
-    paymentId: String(paidPortalPayment._id),
-    providerId: pA._id,
-    actorUserId: pAUser._id,
-    actorRole: 'PROVIDER_ADMIN',
-  });
-  await assert.rejects(
-    () =>
-      recordWorkerCashCollection({
-        providerId: pA._id,
-        workerId: worker1._id,
-        actorUserId: workerUser._id,
-        customerId: String(custA1._id),
-        amountPaisa: 1000,
-      }),
-    /no outstanding balance/
+    paymentId: cashDup.payment._id,
+  }).lean();
+  const autoCollectionInvoices = await InvoiceModel.find({
+    _id: { $in: autoCollectionAllocations.map((allocation) => allocation.invoiceId) },
+  })
+    .select('billingPeriod')
+    .lean();
+  assert.deepEqual(
+    autoCollectionInvoices.map((invoice) => invoice.billingPeriod).sort(),
+    ['2026-11', '2026-12']
   );
-  await reverseVerifiedPayment({
-    paymentId: String(paidPortalPayment._id),
-    providerId: pA._id,
-    actorUserId: pAUser._id,
-    actorRole: 'PROVIDER_ADMIN',
-    reason: 'Restore balance after duplicate-payment regression check',
-  });
 
   let custody = await getWorkerCustodySummary(pA._id, worker1._id);
   assert.equal(custody.cashHeldPaisa, 250000);
@@ -767,50 +712,18 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
   prof = await getCustomerFullFinancialProfile(pA._id, String(custA1._id));
   assert.equal(prof?.summary.totalOutstandingPaisa, 200000); // 4500 - 2500 = 2000
 
-  // Configure recurring provider fees and verify current-month invoices are generated once.
-  await ProviderModel.updateOne(
-    { _id: pA._id },
-    { $set: { monthlySoftwareFeePaisa: 625000 } }
-  );
-  await ProviderModel.updateOne(
-    { _id: pB._id },
-    { $set: { monthlySoftwareFeePaisa: 730000 } }
-  );
-  const currentPeriod = getCurrentBillingPeriod();
-  const generatedInvoices = await generateMonthlyProviderSettlementInvoices({
-    billingPeriod: currentPeriod,
-  });
-  assert.equal(generatedInvoices.createdCount, 2);
-  assert.equal(
-    (
-      await generateMonthlyProviderSettlementInvoices({
-        billingPeriod: currentPeriod,
-      })
-    ).createdCount,
-    0
-  );
-  const generatedInvoiceA = await ProviderSettlementInvoiceModel.findOne({
-    providerId: pA._id,
-    billingPeriod: currentPeriod,
-    isRecurring: true,
-  }).lean();
-  assert.equal(generatedInvoiceA?.amountDuePaisa, 625000);
-  assert.equal(
-    generatedInvoiceA?.dueDate.getTime(),
-    computeDueDateForPeriod(currentPeriod, 25).getTime()
-  );
-
   // Verify Super Admin aggregations strictly isolate provider earnings, customer dues, and operating areas
-  const saDash = await getSuperAdminDashboardData(superAdmin._id) as {
+  const saDash = await getSuperAdminDashboardData('2026-11') as {
     kpis: Record<string, unknown>;
     providerSummaries: Array<Record<string, unknown>>;
+    monthlyTrends: Array<Record<string, unknown>>;
     recentNotifications: Array<Record<string, unknown>>;
   };
   assert.equal(saDash.kpis.totalProviders, 2);
   assert.equal(saDash.kpis.activeProviders, 2);
-  assert.equal(saDash.kpis.totalCustomers, 3);
+  assert.equal(saDash.kpis.totalCustomers, 4);
   assert.equal(saDash.kpis.totalWorkers, 1);
-  assert.equal(saDash.kpis.settlementBilledMonthPaisa, 1355000);
+  assert.equal(saDash.kpis.settlementBilledMonthPaisa, 500000);
   assert.equal('totalAreas' in saDash.kpis, false);
   assert.equal('totalMonthlyCollectionPaisa' in saDash.kpis, false);
   assert.equal('totalCustomerPaymentsCount' in saDash.kpis, false);
@@ -818,45 +731,36 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
 
   const saProviderA = saDash.providerSummaries.find((p) => p.id === String(pA._id));
   assert.ok(saProviderA);
-  assert.equal(saProviderA.monthlySoftwareFeePaisa, 625000);
-  assert.equal(saProviderA.settlementBilledPaisa, 625000);
-  assert.equal(saProviderA.settlementPaidPaisa, 0);
-  assert.equal(saProviderA.settlementOutstandingPaisa, 625000);
+  assert.equal(saProviderA.settlementBilledPaisa, 500000);
+  assert.equal(saProviderA.settlementOutstandingPaisa, 500000);
   assert.equal('totalAreas' in saProviderA, false);
   assert.equal('currentMonthCollectionPaisa' in saProviderA, false);
   assert.equal('currentMonthExpectedPaisa' in saProviderA, false);
   assert.equal('currentMonthPendingPaisa' in saProviderA, false);
   assert.equal('paidCustomers' in saProviderA, false);
   assert.equal('pendingCustomers' in saProviderA, false);
-  const otherAdminDashboard = await getSuperAdminDashboardData(otherSuperAdmin._id);
-  assert.equal(otherAdminDashboard.kpis.totalProviders, 1);
-  assert.equal(otherAdminDashboard.kpis.totalCustomers, 0);
-  assert.equal(
-    await getProviderSingleSummaryForSuperAdmin(String(pA._id), otherSuperAdmin._id),
-    null
-  );
+
+  for (const trend of saDash.monthlyTrends) {
+    assert.equal('expectedPkr' in trend, false);
+    assert.equal('collectedPkr' in trend, false);
+    assert.equal('settlementBilledPkr' in trend, true);
+    assert.equal('settlementCollectedPkr' in trend, true);
+  }
 
   for (const note of saDash.recentNotifications) {
     assert.notEqual(note.type, 'PROVIDER_PAYMENT_ACTIVITY');
   }
 
-  const saSingleA = await getProviderSingleSummaryForSuperAdmin(
-    String(pA._id),
-    superAdmin._id
-  ) as {
+  const saSingleA = await getProviderSingleSummaryForSuperAdmin(String(pA._id), '2026-11') as {
     provider: Record<string, unknown>;
     aggregates: Record<string, unknown>;
-    settlementInvoices: Array<{ billingPeriod: string }>;
+    monthlyTrends: Array<Record<string, unknown>>;
   } | null;
   assert.ok(saSingleA);
-  assert.equal(saSingleA.aggregates.totalCustomers, 2);
+  assert.equal(saSingleA.aggregates.totalCustomers, 3);
   assert.equal(saSingleA.aggregates.totalWorkers, 1);
-  assert.equal(saSingleA.provider.monthlySoftwareFeePaisa, 625000);
-  assert.equal(saSingleA.aggregates.settlementBilledPaisa, 625000);
-  assert.equal(saSingleA.aggregates.settlementPaidPaisa, 0);
-  assert.equal(saSingleA.aggregates.settlementOutstandingPaisa, 625000);
-  assert.equal(saSingleA.settlementInvoices.length, 1);
-  assert.equal(saSingleA.settlementInvoices[0].billingPeriod, currentPeriod);
+  assert.equal(saSingleA.aggregates.settlementBilledPaisa, 500000);
+  assert.equal(saSingleA.aggregates.settlementOutstandingPaisa, 500000);
   assert.equal('totalAreas' in saSingleA.aggregates, false);
   assert.equal('expectedPaisa' in saSingleA.aggregates, false);
   assert.equal('collectedPaisa' in saSingleA.aggregates, false);
@@ -868,3 +772,244 @@ test('end-to-end multi-tenant billing, Cloudinary receipt lifecycle, tenant isol
   void UploadTicketModel;
   void PaymentAllocationModel;
 });
+
+test('yearly billing tracker: custom 25th-to-25th cycles, 31st clamping, multi-month advance payments, credit allocation, invoice adjustments, and deactivation safeguards', async () => {
+  const pwHash = await hashPassword('CyclePass!1');
+  const provUser = await UserModel.create({
+    name: 'Cycle Provider Admin',
+    phone: '923009998877',
+    passwordHash: pwHash,
+    role: 'PROVIDER_ADMIN',
+    isActive: true,
+  });
+  const prov = await ProviderModel.create({
+    name: 'Cycle Net',
+    phone: '923009998877',
+    supportPhone: '923009998877',
+    userId: provUser._id,
+    status: 'ACTIVE',
+  });
+  provUser.providerId = prov._id;
+  await provUser.save();
+
+  const area = await AreaModel.create({ providerId: prov._id, name: 'DHA Phase 6', status: 'ACTIVE' });
+
+  // Customer B: 25th-to-25th billing cycle (Dec 25 -> Jan 25 crossing year boundary)
+  const cust25 = await CustomerModel.create({
+    providerId: prov._id,
+    areaId: area._id,
+    name: 'Nadia 25th Cycle',
+    phone: '923339991111',
+    address: 'Lane 4',
+    packageSpeed: '50 Mbps Fiber',
+    monthlyPricePaisa: 300000, // Rs 3,000
+    billingStartDate: new Date(Date.UTC(2026, 9, 25)),
+    billingCycleAnchorDay: 25,
+    dueDay: 5,
+    status: 'ACTIVE',
+  });
+
+  // Customer C: 31st-to-31st cycle with month-end clamping
+  const cust31 = await CustomerModel.create({
+    providerId: prov._id,
+    areaId: area._id,
+    name: 'MonthEnd Customer',
+    phone: '923339992222',
+    address: 'Lane 9',
+    packageSpeed: '30 Mbps',
+    monthlyPricePaisa: 250000,
+    billingStartDate: new Date(Date.UTC(2026, 0, 31)),
+    billingCycleAnchorDay: 31,
+    dueDay: 10,
+    status: 'ACTIVE',
+  });
+
+  // 1. Generate 2026-12 and 2027-01 for cust25 (crossing calendar year boundary)
+  await generateCustomerBillingInvoices({
+    providerId: prov._id,
+    customerId: String(cust25._id),
+    billingPeriod: '2026-12',
+    monthsAhead: 1,
+    actorUserId: provUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+  });
+
+  // Generate 2027-01 and 2027-02 for cust31 (verifying Jan 31 -> Feb 28 clamping)
+  await generateCustomerBillingInvoices({
+    providerId: prov._id,
+    customerId: String(cust31._id),
+    billingPeriod: '2027-01',
+    monthsAhead: 1,
+    actorUserId: provUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+  });
+
+  let prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  assert.ok(prof25);
+  assert.equal(prof25.invoices.length, 2); // No duplicate invoices created across Dec 25 -> Jan 25
+  const dec25Inv = prof25.invoices.find((i) => i.billingPeriod === '2026-12');
+  assert.ok(dec25Inv);
+  assert.equal(new Date(dec25Inv.periodStartDate).toISOString().slice(0, 10), '2026-12-25');
+  assert.equal(new Date(dec25Inv.periodEndDate).toISOString().slice(0, 10), '2027-01-25');
+  assert.ok(dec25Inv.invoiceNumber.startsWith('INV-202612-'));
+
+  const prof31 = await getCustomerFullFinancialProfile(prov._id, String(cust31._id));
+  const jan31Inv = prof31?.invoices.find((i) => i.billingPeriod === '2027-01');
+  const febClampedInv = prof31?.invoices.find((i) => i.billingPeriod === '2027-02');
+  assert.equal(new Date(jan31Inv!.periodStartDate).toISOString().slice(0, 10), '2027-01-31');
+  assert.equal(new Date(jan31Inv!.periodEndDate).toISOString().slice(0, 10), '2027-02-28');
+  assert.equal(new Date(febClampedInv!.periodStartDate).toISOString().slice(0, 10), '2027-02-28');
+  assert.equal(new Date(febClampedInv!.periodEndDate).toISOString().slice(0, 10), '2027-03-31');
+
+  // 2. Pending & Rejected screenshots MUST NOT count toward paid, prepaid, or credit
+  const verifier = makeFakeVerifier();
+  const pendingTicket = await issueUploadTicket({
+    category: 'CUSTOMER_RECEIPT',
+    providerId: prov._id,
+    customerId: cust25._id,
+    mimeType: 'image/png',
+    bytes: 25000,
+    filename: 'pending.png',
+  });
+  const pendingSub = await submitCustomerPortalPayment({
+    customerId: cust25._id,
+    providerId: prov._id,
+    billingPeriod: '2026-12',
+    paymentMethod: 'JAZZCASH',
+    amountPaisa: 300000,
+    transactionReference: 'PEND-1',
+    notes: '',
+    uploadTicketId: pendingTicket.uploadTicketId,
+    publicId: pendingTicket.publicId,
+    verifier,
+  });
+  prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  assert.equal(prof25!.summary.totalVerifiedPaymentsPaisa, 0);
+  assert.equal(prof25!.summary.prepaidPaisa, 0);
+  assert.equal(prof25!.summary.availableCreditPaisa, 0);
+
+  await rejectCustomerPayment({
+    paymentId: String(pendingSub._id),
+    providerId: prov._id,
+    actorUserId: provUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+    reason: 'Unreadable TID',
+  });
+  prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  assert.equal(prof25!.summary.totalVerifiedPaymentsPaisa, 0);
+
+  // 3. Multi-month advance payment: Rs 7,000 covers Dec (3,000) + Jan (3,000) + Rs 1,000 credit
+  const jan27Inv = prof25!.invoices.find((i) => i.billingPeriod === '2027-01')!;
+  const payRes = await recordProviderCustomerPayment({
+    providerId: prov._id,
+    customerId: String(cust25._id),
+    actorUserId: provUser._id,
+    amountPaisa: 700000,
+    paymentMethod: 'BANK_TRANSFER',
+    selectedInvoiceIds: [dec25Inv.id, jan27Inv.id],
+    transactionReference: 'ADV-7000',
+    notes: '2 months + advance',
+    idempotencyKey: 'adv-7000-key',
+  });
+  assert.equal(payRes.unallocatedCreditPaisa, 100000);
+
+  prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  assert.equal(prof25!.summary.totalVerifiedPaymentsPaisa, 700000);
+  assert.equal(prof25!.summary.availableCreditPaisa, 100000);
+  assert.equal(prof25!.summary.totalOutstandingPaisa, 0);
+
+  // 4. Generate another future invoice (2027-03 without auto-credit race by inserting directly or testing allocateCustomerAvailableCredit)
+  // Let's generate 2027-03 and test both auto-credit & manual adjustment + credit allocation
+  const marInv = await InvoiceModel.create({
+    providerId: prov._id,
+    customerId: cust25._id,
+    billingPeriod: '2027-03',
+    invoiceNumber: 'INV-202703-TEST1',
+    periodStartDate: new Date(Date.UTC(2027, 2, 25)),
+    periodEndDate: new Date(Date.UTC(2027, 3, 25)),
+    packageSpeedSnapshot: '50 Mbps Fiber',
+    monthlyPricePaisa: 300000,
+    originalAmountPaisa: 300000,
+    adjustmentPaisa: 0,
+    amountDuePaisa: 300000,
+    dueDate: new Date(Date.UTC(2027, 3, 5)),
+    status: 'PENDING',
+  });
+
+  // Allocate available Rs 1,000 credit onto March invoice
+  const credRes = await allocateCustomerAvailableCredit({
+    providerId: prov._id,
+    customerId: String(cust25._id),
+    actorUserId: provUser._id,
+    selectedInvoiceIds: [String(marInv._id)],
+  });
+  assert.equal(credRes.allocatedAmountPaisa, 100000);
+  assert.equal(credRes.remainingCreditPaisa, 0);
+
+  prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  const marAfterCredit = prof25!.invoices.find((i) => i.billingPeriod === '2027-03')!;
+  assert.equal(marAfterCredit.paidPaisa, 100000);
+  assert.equal(marAfterCredit.remainingPaisa, 200000);
+  assert.equal(marAfterCredit.timelineStatus, 'PARTIALLY_PAID');
+
+  // 5. Authorized invoice adjustment (discount Rs 500) & historical invoice isolation on package change
+  await adjustOrCancelCustomerInvoice({
+    providerId: prov._id,
+    invoiceId: String(marInv._id),
+    action: 'ADJUST',
+    adjustmentPaisa: -50000,
+    reason: 'Outage SLA credit',
+    actorUserId: provUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+  });
+
+  // Changing customer price later NEVER modifies historical issued invoices
+  await CustomerModel.updateOne({ _id: cust25._id }, { $set: { monthlyPricePaisa: 400000 } });
+  prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  const decAfterPriceChange = prof25!.invoices.find((i) => i.billingPeriod === '2026-12')!;
+  const marAfterAdj = prof25!.invoices.find((i) => i.billingPeriod === '2027-03')!;
+  assert.equal(decAfterPriceChange.amountDuePaisa, 300000);
+  assert.equal(marAfterAdj.amountDuePaisa, 250000);
+  assert.equal(marAfterAdj.remainingPaisa, 150000);
+
+  // Cancelling an invoice with payments must fail, while cancelling an unpaid invoice succeeds
+  await assert.rejects(
+    () =>
+      adjustOrCancelCustomerInvoice({
+        providerId: prov._id,
+        invoiceId: String(marInv._id),
+        action: 'CANCEL',
+        reason: 'Attempt cancel with payment',
+        actorUserId: provUser._id,
+        actorRole: 'PROVIDER_ADMIN',
+      }),
+    /Reverse the payment first/
+  );
+
+  // 6. Deactivation stops future invoice generation while preserving historical records
+  await CustomerModel.updateOne(
+    { _id: cust25._id },
+    { $set: { status: 'INACTIVE', deactivatedAt: new Date() } }
+  );
+  await assert.rejects(
+    () =>
+      generateCustomerBillingInvoices({
+        providerId: prov._id,
+        customerId: String(cust25._id),
+        billingPeriod: '2027-04',
+        actorUserId: provUser._id,
+        actorRole: 'PROVIDER_ADMIN',
+      }),
+    /deactivated or suspended/
+  );
+  const batchSkip = await generateMonthlyInvoices({
+    providerId: prov._id,
+    billingPeriod: '2027-04',
+    actorUserId: provUser._id,
+    actorRole: 'PROVIDER_ADMIN',
+  });
+  assert.equal(batchSkip.createdCount, 1); // Only cust31 gets billed, cust25 is skipped
+  prof25 = await getCustomerFullFinancialProfile(prov._id, String(cust25._id));
+  assert.equal(prof25!.invoices.length, 3); // Full historical timeline intact
+});
+

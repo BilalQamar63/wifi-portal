@@ -10,6 +10,7 @@ import {
   WorkerModel,
 } from '../db/models';
 import { calculateWorkerCustody } from '../../lib/billing/allocations';
+import { getCurrentBillingPeriod } from '../../lib/utils/timezone';
 import { canWorkerAccessCustomer } from '../policies/authMiddleware';
 import { createNotification, recordAuditLog } from './auditAndNotify';
 import { allocateVerifiedPaymentInTx } from './paymentService';
@@ -145,48 +146,57 @@ export async function recordWorkerCashCollection(params: {
   }
 
   return runInTransaction(async (session) => {
-    const invoices = await InvoiceModel.find({
+    const now = new Date();
+    const currentBillingPeriod = getCurrentBillingPeriod();
+    const dueInvoices = await InvoiceModel.find({
       providerId: params.providerId,
       customerId: customer._id,
+      status: { $ne: 'CANCELLED' },
+      billingPeriod: { $lte: currentBillingPeriod },
     })
+      .select('_id billingPeriod amountDuePaisa')
       .session(session)
       .lean();
-    const invoiceIds = invoices.map((invoice) => invoice._id);
-    const allocationTotals = invoiceIds.length
+    const invoiceIds = dueInvoices.map((invoice) => invoice._id);
+    const existingAllocations = invoiceIds.length
       ? await PaymentAllocationModel.aggregate([
-          {
-            $match: {
-              providerId: params.providerId,
-              customerId: customer._id,
-              invoiceId: { $in: invoiceIds },
-            },
-          },
-          { $group: { _id: '$invoiceId', totalAllocatedPaisa: { $sum: '$allocatedAmountPaisa' } } },
+          { $match: { providerId: params.providerId, invoiceId: { $in: invoiceIds } } },
+          { $group: { _id: '$invoiceId', totalAllocated: { $sum: '$allocatedAmountPaisa' } } },
         ]).session(session)
       : [];
-    const allocatedByInvoice = new Map(
-      allocationTotals.map((allocation) => [
-        String(allocation._id),
-        allocation.totalAllocatedPaisa,
-      ])
+    const allocatedByInvoiceId = new Map(
+      existingAllocations.map((allocation) => [String(allocation._id), allocation.totalAllocated])
     );
-    const outstandingPaisa = invoices.reduce(
+    const openInvoices = dueInvoices.filter(
+      (invoice) =>
+        invoice.amountDuePaisa > (allocatedByInvoiceId.get(String(invoice._id)) || 0)
+    );
+    const outstandingDuePaisa = openInvoices.reduce(
       (total, invoice) =>
         total +
-        Math.max(0, invoice.amountDuePaisa - (allocatedByInvoice.get(String(invoice._id)) || 0)),
+        Math.max(
+          0,
+          invoice.amountDuePaisa - (allocatedByInvoiceId.get(String(invoice._id)) || 0)
+        ),
       0
     );
 
-    if (outstandingPaisa <= 0) {
-      throw new Error('Customer has no outstanding balance');
+    if (openInvoices.length === 0) {
+      throw new Error('No current or past-due bills are available for collection');
     }
-    if (params.amountPaisa > outstandingPaisa) {
-      throw new Error(
-        `Collection amount exceeds outstanding balance (Rs. ${(outstandingPaisa / 100).toLocaleString('en-PK')})`
-      );
+    if (params.targetBillingPeriod && params.targetBillingPeriod > currentBillingPeriod) {
+      throw new Error('Workers cannot collect future billing periods');
+    }
+    if (
+      params.targetBillingPeriod &&
+      !openInvoices.some((invoice) => invoice.billingPeriod === params.targetBillingPeriod)
+    ) {
+      throw new Error('The selected billing month has no outstanding balance');
+    }
+    if (params.amountPaisa > outstandingDuePaisa) {
+      throw new Error('Collection amount exceeds the current and past-due balance');
     }
 
-    const now = new Date();
     const [payment] = await PaymentModel.create(
       [
         {
@@ -215,6 +225,7 @@ export async function recordWorkerCashCollection(params: {
       paymentId: payment._id,
       amountPaisa: params.amountPaisa,
       targetBillingPeriod: params.targetBillingPeriod || null,
+      selectedInvoiceIds: openInvoices.map((invoice) => String(invoice._id)),
       session,
     });
 

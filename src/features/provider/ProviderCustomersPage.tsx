@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   Box,
@@ -9,6 +9,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   MenuItem,
   Table,
   TableBody,
@@ -37,7 +38,11 @@ import { StatusBadge } from '../../components/common/StatusBadge';
 import { EmptyState } from '../../components/common/EmptyState';
 import { formatPkr } from '../../lib/utils/money';
 import { formatDisplayPhone } from '../../lib/utils/phone';
-import { formatKarachiDate } from '../../lib/utils/timezone';
+import {
+  computeCustomerCycleDates,
+  formatBillingDateRange,
+  formatKarachiDate,
+} from '../../lib/utils/timezone';
 
 export const ProviderCustomersPage: React.FC = () => {
   const navigate = useNavigate();
@@ -48,15 +53,22 @@ export const ProviderCustomersPage: React.FC = () => {
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(0);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [alternatePhone, setAlternatePhone] = useState('');
   const [address, setAddress] = useState('');
   const [formAreaId, setFormAreaId] = useState('');
+  const [serviceType, setServiceType] = useState<'WIFI' | 'CABLE' | 'BOTH'>('WIFI');
   const [packageSpeed, setPackageSpeed] = useState('20 Mbps Fiber');
   const [monthlyPricePkr, setMonthlyPricePkr] = useState('2000');
-  const [billingStartDate, setBillingStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [billingStartDate, setBillingStartDate] = useState(todayIso);
+  const [billingCycleAnchorDay, setBillingCycleAnchorDay] = useState(
+    String(Number(todayIso.slice(8, 10)) || 1)
+  );
   const [dueDay, setDueDay] = useState('15');
+  const [assignedWorkerId, setAssignedWorkerId] = useState('');
   const [formErr, setFormErr] = useState('');
 
   const [portalLinkUrl, setPortalLinkUrl] = useState<string | null>(null);
@@ -76,6 +88,30 @@ export const ProviderCustomersPage: React.FC = () => {
   const [createCustomer, { isLoading: creating }] = useCreateCustomerMutation();
   const [generateLink] = useGenerateCustomerPortalLinkMutation();
 
+  const cyclePreview = useMemo(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(billingStartDate)) return null;
+    try {
+      return computeCustomerCycleDates({
+        billingPeriod: billingStartDate.slice(0, 7),
+        anchorDay: Number(billingCycleAnchorDay) || 1,
+        billingStartDate,
+        dueDay: Number(dueDay) || 15,
+      });
+    } catch {
+      return null;
+    }
+  }, [billingStartDate, billingCycleAnchorDay, dueDay]);
+
+  const handleStartDateChange = (nextDate: string) => {
+    setBillingStartDate(nextDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      const dayNum = Number(nextDate.slice(8, 10));
+      if (dayNum >= 1 && dayNum <= 31) {
+        setBillingCycleAnchorDay(String(dayNum));
+      }
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormErr('');
@@ -83,19 +119,25 @@ export const ProviderCustomersPage: React.FC = () => {
       const res = await createCustomer({
         name,
         phone,
+        alternatePhone,
         address,
         areaId: formAreaId,
-        packageSpeed,
+        serviceType,
+        packageSpeed: serviceType === 'CABLE' ? 'Cable TV' : packageSpeed,
         monthlyPricePkr: Number(monthlyPricePkr),
         billingStartDate,
+        billingCycleAnchorDay: Number(billingCycleAnchorDay),
         dueDay: Number(dueDay),
+        assignedWorkerIds: assignedWorkerId ? [assignedWorkerId] : [],
         status: 'ACTIVE',
       }).unwrap();
 
       setCreateOpen(false);
       setName('');
       setPhone('');
+      setAlternatePhone('');
       setAddress('');
+      setAssignedWorkerId('');
       if (res.portalToken) {
         setPortalLinkUrl(`${window.location.origin}/pay/${res.portalToken}`);
         setCopied(false);
@@ -247,6 +289,7 @@ export const ProviderCustomersPage: React.FC = () => {
                       <TableCell>Customer</TableCell>
                       <TableCell>Area</TableCell>
                       <TableCell>Package</TableCell>
+                      <TableCell>Cycle</TableCell>
                       <TableCell align="right">Monthly</TableCell>
                       <TableCell align="right">Outstanding</TableCell>
                       <TableCell>Last Payment</TableCell>
@@ -273,6 +316,9 @@ export const ProviderCustomersPage: React.FC = () => {
                         </TableCell>
                         <TableCell>{c.areaName}</TableCell>
                         <TableCell>{c.packageSpeed}</TableCell>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                          Day {c.billingCycleAnchorDay || 1}
+                        </TableCell>
                         <TableCell align="right" className="tabular-nums">
                           {formatPkr(c.monthlyPricePaisa)}
                         </TableCell>
@@ -332,13 +378,18 @@ export const ProviderCustomersPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Create Customer Modal */}
-      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="sm" fullWidth>
+      {/* Structured 4-Section Create Customer Modal */}
+      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="md" fullWidth>
         <form onSubmit={handleCreate}>
           <DialogTitle>Add New Customer</DialogTitle>
-          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
+          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2.25, pt: 1 }}>
             {formErr && <Alert severity="error">{formErr}</Alert>}
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+
+            {/* 1. Personal Information */}
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#0F172A' }}>
+              01. Personal & Location Information
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 2 }}>
               <TextField
                 label="Customer Name"
                 value={name}
@@ -347,22 +398,29 @@ export const ProviderCustomersPage: React.FC = () => {
                 fullWidth
               />
               <TextField
-                label="Phone Number"
+                label="Primary Phone"
                 placeholder="0333-1234567"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 required
                 fullWidth
               />
+              <TextField
+                label="Alternate Phone (optional)"
+                placeholder="0300-1234567"
+                value={alternatePhone}
+                onChange={(e) => setAlternatePhone(e.target.value)}
+                fullWidth
+              />
             </Box>
-            <TextField
-              label="Street Address"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              required
-              fullWidth
-            />
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr' }, gap: 2 }}>
+              <TextField
+                label="Street Address"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                required
+                fullWidth
+              />
               <TextField
                 select
                 label="Area"
@@ -377,15 +435,41 @@ export const ProviderCustomersPage: React.FC = () => {
                   </MenuItem>
                 ))}
               </TextField>
-              <TextField
-                label="Package / Speed"
-                value={packageSpeed}
-                onChange={(e) => setPackageSpeed(e.target.value)}
-                required
-                fullWidth
-              />
             </Box>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 2 }}>
+
+            <Divider />
+
+            {/* 2. Service Information */}
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#0F172A' }}>
+              02. Service & Package
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: '1fr', sm: serviceType === 'CABLE' ? '1fr 1fr' : '1fr 1fr 1fr' },
+                gap: 2,
+              }}
+            >
+              <TextField
+                select
+                label="Service Type"
+                value={serviceType}
+                onChange={(e) => setServiceType(e.target.value as any)}
+                fullWidth
+              >
+                <MenuItem value="WIFI">WiFi Internet</MenuItem>
+                <MenuItem value="CABLE">Cable TV</MenuItem>
+                <MenuItem value="BOTH">WiFi + Cable</MenuItem>
+              </TextField>
+              {serviceType !== 'CABLE' && (
+                <TextField
+                  label="Package / Speed"
+                  value={packageSpeed}
+                  onChange={(e) => setPackageSpeed(e.target.value)}
+                  required
+                  fullWidth
+                />
+              )}
               <TextField
                 label="Monthly Price (PKR)"
                 type="number"
@@ -394,24 +478,80 @@ export const ProviderCustomersPage: React.FC = () => {
                 required
                 fullWidth
               />
+            </Box>
+
+            <Divider />
+
+            {/* 3. Billing Cycle Configuration */}
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#0F172A' }}>
+              03. Billing Cycle Configuration
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(4, 1fr)' }, gap: 2 }}>
               <TextField
                 label="Billing Start Date"
                 type="date"
                 value={billingStartDate}
-                onChange={(e) => setBillingStartDate(e.target.value)}
+                onChange={(e) => handleStartDateChange(e.target.value)}
                 slotProps={{ inputLabel: { shrink: true } }}
                 required
                 fullWidth
               />
               <TextField
-                label="Due Day (1–28)"
+                label="Cycle Anchor Day (1–31)"
                 type="number"
-                slotProps={{ htmlInput: { min: 1, max: 28 } }}
+                slotProps={{ htmlInput: { min: 1, max: 31 } }}
+                value={billingCycleAnchorDay}
+                onChange={(e) => setBillingCycleAnchorDay(e.target.value)}
+                required
+                fullWidth
+              />
+              <TextField
+                label="Due Day (1–31)"
+                type="number"
+                slotProps={{ htmlInput: { min: 1, max: 31 } }}
                 value={dueDay}
                 onChange={(e) => setDueDay(e.target.value)}
                 required
                 fullWidth
               />
+              <TextField
+                select
+                label="Assigned Worker"
+                value={assignedWorkerId}
+                onChange={(e) => setAssignedWorkerId(e.target.value)}
+                fullWidth
+              >
+                <MenuItem value="">Area Default</MenuItem>
+                {workers.map((w: any) => (
+                  <MenuItem key={w.id} value={w.id}>
+                    {w.name}
+                  </MenuItem>
+                ))}
+              </TextField>
+            </Box>
+
+            {/* 4. Live Configuration Summary */}
+            <Box
+              sx={{
+                p: 1.75,
+                borderRadius: '8px',
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#F8FAFC',
+              }}
+            >
+              <Typography variant="caption" sx={{ fontWeight: 700, color: '#0F172A', display: 'block', mb: 0.5 }}>
+                04. Configuration Summary
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {name || 'Subscriber'} · {serviceType !== 'CABLE' ? `${packageSpeed} · ` : ''}
+                {formatPkr(Math.round((Number(monthlyPricePkr) || 0) * 100))}/mo ·
+                Cycle Anchor Day <strong>{billingCycleAnchorDay}</strong>
+                {cyclePreview && (
+                  <>
+                    {' '}· Initial Cycle: <strong>{formatBillingDateRange(cyclePreview.periodStartDate, cyclePreview.periodEndDate, { includeYear: 'always' })}</strong> · Due <strong>{formatKarachiDate(cyclePreview.dueDate)}</strong>
+                  </>
+                )}
+              </Typography>
             </Box>
           </DialogContent>
           <DialogActions sx={{ px: 3, pb: 2 }}>

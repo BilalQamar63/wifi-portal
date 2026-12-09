@@ -26,6 +26,7 @@ import { StatusBadge } from '../../components/common/StatusBadge';
 import { formatPkr } from '../../lib/utils/money';
 import { formatDisplayPhone } from '../../lib/utils/phone';
 import {
+  formatBillingDateRange,
   formatKarachiDate,
   formatPeriodLabel,
   getCurrentBillingPeriod,
@@ -83,6 +84,7 @@ export const ProviderInvoicesPage: React.FC = () => {
             <MenuItem value="PARTIAL">Partial</MenuItem>
             <MenuItem value="PENDING">Pending</MenuItem>
             <MenuItem value="OVERDUE">Overdue</MenuItem>
+            <MenuItem value="CANCELLED">Cancelled</MenuItem>
           </TextField>
         </Box>
 
@@ -109,7 +111,7 @@ export const ProviderInvoicesPage: React.FC = () => {
               <TableHead>
                 <TableRow>
                   <TableCell>Customer</TableCell>
-                  <TableCell>Period</TableCell>
+                  <TableCell>Invoice & Period</TableCell>
                   <TableCell>Package</TableCell>
                   <TableCell align="right">Amount Due</TableCell>
                   <TableCell align="right">Paid</TableCell>
@@ -140,7 +142,17 @@ export const ProviderInvoicesPage: React.FC = () => {
                           {formatDisplayPhone(inv.customerPhone)}
                         </Typography>
                       </TableCell>
-                      <TableCell>{formatPeriodLabel(inv.billingPeriod)}</TableCell>
+                      <TableCell>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatPeriodLabel(inv.billingPeriod)}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                          {inv.invoiceNumber ? `${inv.invoiceNumber} · ` : ''}
+                          {inv.periodStartDate && inv.periodEndDate
+                            ? formatBillingDateRange(inv.periodStartDate, inv.periodEndDate)
+                            : ''}
+                        </Typography>
+                      </TableCell>
                       <TableCell>{inv.packageSpeedSnapshot}</TableCell>
                       <TableCell align="right" className="tabular-nums">{formatPkr(inv.amountDuePaisa)}</TableCell>
                       <TableCell align="right" className="tabular-nums" sx={{ color: '#15803D' }}>

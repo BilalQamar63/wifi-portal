@@ -1,5 +1,4 @@
 import { generateMonthlyInvoices, refreshOverdueInvoices } from '../services/billingService';
-import { generateMonthlyProviderSettlementInvoices } from '../services/settlementService';
 import { getKarachiDateParts } from '../../lib/utils/timezone';
 import { UserModel } from '../db/models';
 
@@ -15,7 +14,6 @@ export function startMonthlyBillingScheduler(): void {
       if (!hasAdmin) return;
 
       const { isoDate, period } = getKarachiDateParts();
-      await generateMonthlyProviderSettlementInvoices({ billingPeriod: period });
       if (lastCheckedDate === isoDate) return;
       lastCheckedDate = isoDate;
 

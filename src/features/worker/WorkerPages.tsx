@@ -49,6 +49,17 @@ const WORKER_NAV: NavItem[] = [
   { label: 'Cash Handovers', path: '/worker/handovers', icon: <AccountBalanceWalletOutlinedIcon /> },
 ];
 
+const getCollectionMonthLabel = (collection: {
+  targetBillingPeriod?: string | null;
+  allocatedBillingPeriods?: string[];
+}) => {
+  if (collection.allocatedBillingPeriods?.length) {
+    const months = collection.allocatedBillingPeriods.join(', ');
+    return collection.targetBillingPeriod ? months : `${months} (Auto)`;
+  }
+  return collection.targetBillingPeriod || 'Auto (unallocated)';
+};
+
 const WorkerShell: React.FC<{ title: string; breadcrumbs?: string[]; children: React.ReactNode }> = ({
   title,
   breadcrumbs,
@@ -134,7 +145,7 @@ export const WorkerDashboardPage: React.FC = () => {
                           <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 600 }}>
                             {formatPkr(c.amountPaisa)}
                           </TableCell>
-                          <TableCell>{c.targetBillingPeriod || 'Auto'}</TableCell>
+                          <TableCell>{getCollectionMonthLabel(c)}</TableCell>
                           <TableCell><StatusBadge status={c.verificationStatus} /></TableCell>
                         </TableRow>
                       ))
@@ -154,22 +165,27 @@ export const WorkerCustomersPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [areaId, setAreaId] = useState('ALL');
   const { data: dashData } = useGetWorkerDashboardQuery();
-  const { data } = useGetWorkerCustomersQuery(
-    { search, areaId },
-    { refetchOnMountOrArgChange: true }
-  );
+  const { data } = useGetWorkerCustomersQuery({ search, areaId });
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const {
     data: detailData,
-    isLoading: loadingDetail,
+    isLoading: detailLoading,
     isError: detailIsError,
     error: detailError,
     refetch: refetchDetail,
   } = useGetWorkerCustomerDetailQuery(selectedCustomerId!, {
     skip: !selectedCustomerId,
-    refetchOnMountOrArgChange: true,
   });
+  const detailErrorMessage =
+    detailError &&
+    'data' in detailError &&
+    typeof detailError.data === 'object' &&
+    detailError.data !== null &&
+    'error' in detailError.data &&
+    typeof detailError.data.error === 'string'
+      ? detailError.data.error
+      : 'Failed to load customer details.';
   const [collectCash, { isLoading: collecting }] = useCollectWorkerCashMutation();
 
   const [collectOpen, setCollectOpen] = useState(false);
@@ -179,11 +195,15 @@ export const WorkerCustomersPage: React.FC = () => {
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [collectErr, setCollectErr] = useState('');
   const [collectOk, setCollectOk] = useState('');
+  const collectibleInvoices = (detailData?.invoices || []).filter(
+    (invoice: any) =>
+      invoice.remainingPaisa > 0 &&
+      invoice.billingPeriod <= detailData?.customer?.currentBillingPeriod
+  );
 
   const openCollectForm = () => {
-    if (!detailData?.customer || detailData.customer.totalOutstandingPaisa <= 0) return;
-    const unpaidInv = detailData.invoices.find((i: any) => i.remainingPaisa > 0);
-    if (!unpaidInv) return;
+    if (!detailData?.customer || collectibleInvoices.length === 0) return;
+    const unpaidInv = collectibleInvoices[0];
     setAmountPkr(String(unpaidInv.remainingPaisa / 100));
     setBillingPeriod(unpaidInv.billingPeriod);
     setNotes('');
@@ -197,17 +217,6 @@ export const WorkerCustomersPage: React.FC = () => {
     e.preventDefault();
     if (!selectedCustomerId) return;
     setCollectErr('');
-    const amountPaisa = Math.round(Number(amountPkr) * 100);
-    if (!Number.isFinite(amountPaisa) || amountPaisa <= 0) {
-      setCollectErr('Enter a valid payment amount.');
-      return;
-    }
-    if (amountPaisa > (detailData?.customer?.totalOutstandingPaisa || 0)) {
-      setCollectErr(
-        `Amount cannot exceed the outstanding balance of ${formatPkr(detailData?.customer?.totalOutstandingPaisa || 0)}.`
-      );
-      return;
-    }
     try {
       await collectCash({
         customerId: selectedCustomerId,
@@ -259,7 +268,7 @@ export const WorkerCustomersPage: React.FC = () => {
                   <TableCell>Customer</TableCell>
                   <TableCell>Area & Address</TableCell>
                   <TableCell>Package</TableCell>
-                  <TableCell align="right">Outstanding</TableCell>
+                  <TableCell align="right">Due Outstanding</TableCell>
                   <TableCell align="right">Action</TableCell>
                 </TableRow>
               </TableHead>
@@ -297,12 +306,13 @@ export const WorkerCustomersPage: React.FC = () => {
                         <Button
                           size="small"
                           variant="contained"
+                          disabled={c.outstandingPaisa <= 0}
                           onClick={() => {
                             setCollectOk('');
                             setSelectedCustomerId(c.id);
                           }}
                         >
-                          {c.outstandingPaisa > 0 ? 'Open & Collect' : 'View Bills'}
+                          {c.outstandingPaisa > 0 ? 'Open & Collect' : 'Bills Collected'}
                         </Button>
                       </TableCell>
                     </TableRow>
@@ -321,44 +331,33 @@ export const WorkerCustomersPage: React.FC = () => {
         onClose={() => setSelectedCustomerId(null)}
         slotProps={{ paper: { sx: { width: { xs: '100%', sm: 460 }, p: 3 } } }}
       >
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              {detailData?.customer?.name || 'Customer Details'}
-            </Typography>
-            <Button onClick={() => setSelectedCustomerId(null)}>Close</Button>
+        {detailLoading && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 2 }}>
+            <CircularProgress size={24} />
+            <Typography>Loading customer details...</Typography>
           </Box>
-
-          {loadingDetail && !detailData && (
-            <Box sx={{ display: 'grid', placeItems: 'center', gap: 1, py: 6 }}>
-              <CircularProgress size={28} />
-              <Typography variant="body2" color="text.secondary">
-                Loading customer billing details...
-              </Typography>
-            </Box>
-          )}
-
-          {detailIsError && !detailData && (
-            <Alert
-              severity="error"
-              action={
-                <Button color="inherit" size="small" onClick={() => refetchDetail()}>
-                  Retry
-                </Button>
-              }
-            >
-              {(detailError as any)?.data?.error ||
-                (detailError as any)?.error ||
-                'Could not load this customer. Please retry.'}
-            </Alert>
-          )}
-
-          {!loadingDetail && !detailIsError && !detailData && (
-            <Alert severity="warning">No billing details were returned for this customer.</Alert>
-          )}
-
+        )}
+        {detailIsError && (
+          <Alert
+            severity="error"
+            action={
+              <Button color="inherit" size="small" onClick={() => refetchDetail()}>
+                Retry
+              </Button>
+            }
+          >
+            {detailErrorMessage}
+          </Alert>
+        )}
         {detailData && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                {detailData.customer.name}
+              </Typography>
+              <Button onClick={() => setSelectedCustomerId(null)}>Close</Button>
+            </Box>
+
             {collectOk && <Alert severity="success">{collectOk}</Alert>}
 
             <Box
@@ -376,20 +375,21 @@ export const WorkerCustomersPage: React.FC = () => {
                 {detailData.customer.address}
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                Current Total Outstanding
+                Current & Past-Due Outstanding
               </Typography>
               <Typography variant="h5" className="tabular-nums" color="error.main" sx={{ fontWeight: 700 }}>
-                {formatPkr(detailData.customer.totalOutstandingPaisa)}
+                {formatPkr(detailData.customer.collectibleOutstandingPaisa)}
               </Typography>
             </Box>
 
-            {detailData.customer.totalOutstandingPaisa > 0 ? (
-              <Button variant="contained" size="large" onClick={openCollectForm}>
-                Collect Cash
-              </Button>
-            ) : (
-              <Alert severity="success">All monthly bills are paid. No cash collection is due.</Alert>
-            )}
+            <Button
+              variant="contained"
+              size="large"
+              disabled={collectibleInvoices.length === 0}
+              onClick={openCollectForm}
+            >
+              {collectibleInvoices.length > 0 ? 'Collect Cash' : 'Bills Collected'}
+            </Button>
 
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
               Monthly Bills
@@ -405,13 +405,7 @@ export const WorkerCustomersPage: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {detailData.invoices.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={4} align="center">
-                        No monthly bills found for this customer.
-                      </TableCell>
-                    </TableRow>
-                  ) : detailData.invoices.map((inv: any) => (
+                  {detailData.invoices.map((inv: any) => (
                     <TableRow key={inv.id}>
                       <TableCell>{formatPeriodLabel(inv.billingPeriod)}</TableCell>
                       <TableCell align="right" className="tabular-nums">{formatPkr(inv.amountDuePaisa)}</TableCell>
@@ -426,7 +420,6 @@ export const WorkerCustomersPage: React.FC = () => {
             </TableContainer>
           </Box>
         )}
-        </Box>
       </Drawer>
 
       {/* Collect Cash Modal */}
@@ -443,13 +436,6 @@ export const WorkerCustomersPage: React.FC = () => {
               type="number"
               value={amountPkr}
               onChange={(e) => setAmountPkr(e.target.value)}
-              slotProps={{
-                htmlInput: {
-                  min: 0.01,
-                  max: (detailData?.customer?.totalOutstandingPaisa || 0) / 100,
-                  step: 0.01,
-                },
-              }}
               required
               fullWidth
             />
@@ -461,13 +447,11 @@ export const WorkerCustomersPage: React.FC = () => {
               fullWidth
             >
               <MenuItem value="">Auto (Oldest Unpaid First)</MenuItem>
-              {(detailData?.invoices || [])
-                .filter((inv: any) => inv.remainingPaisa > 0)
-                .map((inv: any) => (
-                  <MenuItem key={inv.id} value={inv.billingPeriod}>
-                    {formatPeriodLabel(inv.billingPeriod)} (Remaining: {formatPkr(inv.remainingPaisa)})
-                  </MenuItem>
-                ))}
+              {collectibleInvoices.map((inv: any) => (
+                <MenuItem key={inv.id} value={inv.billingPeriod}>
+                  {formatPeriodLabel(inv.billingPeriod)} (Remaining: {formatPkr(inv.remainingPaisa)})
+                </MenuItem>
+              ))}
             </TextField>
             <TextField
               label="Collection Notes (optional)"
@@ -518,7 +502,7 @@ export const WorkerCollectionsPage: React.FC = () => {
                     <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 700 }}>
                       {formatPkr(c.amountPaisa)}
                     </TableCell>
-                    <TableCell>{c.targetBillingPeriod || 'Auto'}</TableCell>
+                    <TableCell>{getCollectionMonthLabel(c)}</TableCell>
                     <TableCell>{c.notes || '—'}</TableCell>
                     <TableCell><StatusBadge status={c.verificationStatus} /></TableCell>
                   </TableRow>

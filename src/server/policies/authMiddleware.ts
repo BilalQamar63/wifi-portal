@@ -163,7 +163,6 @@ export async function canWorkerAccessCustomer(
   }).lean();
   if (!worker) return false;
 
-  const areaId =
-    customer.areaId instanceof Types.ObjectId ? customer.areaId : customer.areaId._id;
-  return worker.assignedAreaIds.some((id) => String(id) === String(areaId));
+  const customerAreaId = '_id' in customer.areaId ? customer.areaId._id : customer.areaId;
+  return worker.assignedAreaIds.some((id) => String(id) === String(customerAreaId));
 }

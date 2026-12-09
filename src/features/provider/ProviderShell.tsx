@@ -15,7 +15,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Areas', path: '/provider/areas', icon: <MapOutlinedIcon /> },
   { label: 'Workers', path: '/provider/workers', icon: <BadgeOutlinedIcon /> },
   { label: 'Customers', path: '/provider/customers', icon: <PeopleOutlinedIcon /> },
-  { label: 'Monthly Bills', path: '/provider/invoices', icon: <ReceiptOutlinedIcon /> },
+  // { label: 'Monthly Bills', path: '/provider/invoices', icon: <ReceiptOutlinedIcon /> },
   { label: 'Payments', path: '/provider/payments', icon: <VerifiedOutlinedIcon /> },
   { label: 'Cash Handovers', path: '/provider/handovers', icon: <PaymentsOutlinedIcon /> },
   { label: 'Reports', path: '/provider/reports', icon: <AssessmentOutlinedIcon /> },

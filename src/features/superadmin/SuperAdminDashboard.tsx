@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Box,
   Card,
   CardContent,
   Grid,
+  MenuItem,
   Skeleton,
   Table,
   TableBody,
@@ -11,6 +12,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   Typography,
 } from '@mui/material';
 import {
@@ -30,11 +32,15 @@ import { formatPkr } from '../../lib/utils/money';
 import {
   formatKarachiDateTime,
   formatPeriodLabel,
+  getCurrentBillingPeriod,
+  listRecentPeriods,
 } from '../../lib/utils/timezone';
 import { SuperAdminShell } from './SuperAdminShell';
 
 export const SuperAdminDashboard: React.FC = () => {
-  const { data, isLoading } = useGetSuperAdminDashboardQuery();
+  const [period, setPeriod] = useState(getCurrentBillingPeriod());
+  const periods = listRecentPeriods(6);
+  const { data, isLoading } = useGetSuperAdminDashboardQuery(period);
 
   return (
     <SuperAdminShell title="Platform Overview" breadcrumbs={['Super Admin', 'Dashboard']}>
@@ -42,6 +48,20 @@ export const SuperAdminDashboard: React.FC = () => {
         <Typography variant="body2" color="text.secondary">
           Platform subscriptions, SaaS settlements, and tenant overview (provider earnings, customer dues, and operating areas are strictly private).
         </Typography>
+        <TextField
+          select
+          size="small"
+          label="Billing Month"
+          value={period}
+          onChange={(e) => setPeriod(e.target.value)}
+          sx={{ minWidth: 190 }}
+        >
+          {periods.map((p) => (
+            <MenuItem key={p} value={p}>
+              {formatPeriodLabel(p)}
+            </MenuItem>
+          ))}
+        </TextField>
       </Box>
 
       {isLoading || !data ? (
@@ -82,7 +102,7 @@ export const SuperAdminDashboard: React.FC = () => {
             </Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <KpiCard
-                title="Current Month Due"
+                title="Settlements Pending"
                 value={formatPkr(data.kpis.totalSettlementOutstandingPaisa)}
                 subtitle={`${data.kpis.pendingSettlementSubmissionsCount} submission(s) awaiting review`}
                 tone="warning"
@@ -98,11 +118,34 @@ export const SuperAdminDashboard: React.FC = () => {
           </Grid>
 
           <Grid container spacing={2.5} sx={{ mb: 3 }}>
-            <Grid size={{ xs: 12 }}>
+            <Grid size={{ xs: 12, lg: 6 }}>
               <Card sx={{ height: '100%' }}>
                 <CardContent sx={{ p: 2.5 }}>
                   <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
-                    Provider Subscriptions: {formatPeriodLabel(data.billingPeriod)} (PKR)
+                    Platform Settlement Billed vs Collected (PKR)
+                  </Typography>
+                  <Box sx={{ width: '100%', height: 280 }}>
+                    <ResponsiveContainer>
+                      <BarChart data={data.monthlyTrends}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                        <XAxis dataKey="period" tick={{ fontSize: 12 }} />
+                        <YAxis tick={{ fontSize: 12 }} />
+                        <Tooltip />
+                        <Legend />
+                        <Bar dataKey="settlementBilledPkr" name="Billed (PKR)" fill="#94A3B8" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="settlementCollectedPkr" name="Collected (PKR)" fill="#0F766E" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </Box>
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid size={{ xs: 12, lg: 6 }}>
+              <Card sx={{ height: '100%' }}>
+                <CardContent sx={{ p: 2.5 }}>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
+                    Provider Settlement Paid vs Balance Due (PKR)
                   </Typography>
                   <Box sx={{ width: '100%', height: 280 }}>
                     <ResponsiveContainer>

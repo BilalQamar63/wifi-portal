@@ -6,11 +6,13 @@ import {
   PaymentAllocationModel,
   PaymentModel,
   ProviderModel,
+  WorkerModel,
   type ICloudinaryAssetMetadata,
   type PaymentMethod,
 } from '../db/models';
 import {
   calculateInvoiceStatus,
+  planCreditAllocation,
   planPaymentAllocation,
   type AllocatableInvoice,
 } from '../../lib/billing/allocations';
@@ -30,18 +32,23 @@ export async function allocateVerifiedPaymentInTx(params: {
   paymentId: Types.ObjectId;
   amountPaisa: number;
   targetBillingPeriod?: string | null;
+  selectedInvoiceIds?: string[] | null;
   session: ClientSession;
-}): Promise<{ unallocatedCreditPaisa: number }> {
+}): Promise<{
+  unallocatedCreditPaisa: number;
+  allocations: Array<{ invoiceId: string; billingPeriod: string; allocatedAmountPaisa: number }>;
+}> {
   const invoices = await InvoiceModel.find({
     providerId: params.providerId,
     customerId: params.customerId,
+    status: { $ne: 'CANCELLED' },
   })
     .sort({ billingPeriod: 1 })
     .session(params.session)
     .lean();
 
   if (invoices.length === 0) {
-    return { unallocatedCreditPaisa: params.amountPaisa };
+    return { unallocatedCreditPaisa: params.amountPaisa, allocations: [] };
   }
 
   const invoiceIds = invoices.map((i) => i._id);
@@ -61,12 +68,14 @@ export async function allocateVerifiedPaymentInTx(params: {
     amountDuePaisa: inv.amountDuePaisa,
     allocatedPaisa: allocMap.get(String(inv._id)) || 0,
     dueDate: inv.dueDate,
+    status: inv.status,
   }));
 
   const plan = planPaymentAllocation({
     paymentAmountPaisa: params.amountPaisa,
     invoices: allocatable,
     targetBillingPeriod: params.targetBillingPeriod,
+    selectedInvoiceIds: params.selectedInvoiceIds,
   });
 
   if (plan.allocations.length > 0) {
@@ -90,7 +99,14 @@ export async function allocateVerifiedPaymentInTx(params: {
     }
   }
 
-  return { unallocatedCreditPaisa: plan.unallocatedCreditPaisa };
+  return {
+    unallocatedCreditPaisa: plan.unallocatedCreditPaisa,
+    allocations: plan.allocations.map((a) => ({
+      invoiceId: a.invoiceId,
+      billingPeriod: a.billingPeriod,
+      allocatedAmountPaisa: a.allocatedAmountPaisa,
+    })),
+  };
 }
 
 export async function submitCustomerPortalPayment(params: {
@@ -643,3 +659,310 @@ export async function reverseVerifiedPayment(params: {
     return { original, reversal };
   });
 }
+
+export async function recordProviderCustomerPayment(params: {
+  providerId: Types.ObjectId;
+  customerId: string;
+  actorUserId: Types.ObjectId;
+  amountPaisa: number;
+  paymentMethod: PaymentMethod;
+  collectedByWorkerId?: string | null;
+  targetBillingPeriod?: string | null;
+  selectedInvoiceIds?: string[] | null;
+  transactionReference?: string;
+  notes?: string;
+  idempotencyKey?: string;
+  ipAddress?: string;
+  userAgent?: string;
+}) {
+  if (params.idempotencyKey) {
+    const existing = await PaymentModel.findOne({
+      providerId: params.providerId,
+      idempotencyKey: params.idempotencyKey,
+    }).lean();
+    if (existing) {
+      return { payment: existing, duplicate: true, unallocatedCreditPaisa: 0, allocations: [] };
+    }
+  }
+
+  const customer = await CustomerModel.findOne({
+    _id: params.customerId,
+    providerId: params.providerId,
+  }).lean();
+  if (!customer) {
+    throw new Error('Customer not found');
+  }
+
+  let workerObjId: Types.ObjectId | null = null;
+  if (params.collectedByWorkerId) {
+    const worker = await WorkerModel.findOne({
+      _id: params.collectedByWorkerId,
+      providerId: params.providerId,
+      status: 'ACTIVE',
+    }).lean();
+    if (!worker) {
+      throw new Error('Selected worker is invalid or inactive');
+    }
+    workerObjId = worker._id;
+  }
+
+  if (params.selectedInvoiceIds && params.selectedInvoiceIds.length > 0) {
+    const validCount = await InvoiceModel.countDocuments({
+      _id: { $in: params.selectedInvoiceIds },
+      providerId: params.providerId,
+      customerId: customer._id,
+      status: { $ne: 'CANCELLED' },
+    });
+    if (validCount !== params.selectedInvoiceIds.length) {
+      throw new Error('One or more selected invoices do not belong to this customer');
+    }
+  }
+
+  return runInTransaction(async (session) => {
+    const now = new Date();
+    const [payment] = await PaymentModel.create(
+      [
+        {
+          providerId: params.providerId,
+          customerId: customer._id,
+          targetBillingPeriod: params.targetBillingPeriod || null,
+          amountPaisa: params.amountPaisa,
+          paymentMethod: params.paymentMethod,
+          paymentSource: workerObjId ? 'WORKER_CASH' : 'PROVIDER_MANUAL',
+          transactionReference:
+            params.transactionReference || `MAN-${Date.now().toString().slice(-6)}`,
+          submittedByUserId: params.actorUserId,
+          collectedByWorkerId: workerObjId,
+          verificationStatus: 'VERIFIED',
+          verifiedByUserId: params.actorUserId,
+          verifiedAt: now,
+          idempotencyKey: params.idempotencyKey || null,
+          notes: params.notes || '',
+        },
+      ],
+      { session }
+    );
+
+    const allocRes = await allocateVerifiedPaymentInTx({
+      providerId: params.providerId,
+      customerId: customer._id,
+      paymentId: payment._id,
+      amountPaisa: params.amountPaisa,
+      targetBillingPeriod: params.targetBillingPeriod,
+      selectedInvoiceIds: params.selectedInvoiceIds,
+      session,
+    });
+
+    if (workerObjId) {
+      await WorkerModel.updateOne(
+        { _id: workerObjId },
+        { $set: { lastActivityAt: now } },
+        { session }
+      );
+    }
+
+    await createNotification({
+      customerId: customer._id,
+      providerId: params.providerId,
+      type: 'CUSTOMER_PAYMENT_APPROVED',
+      title: 'Payment recorded',
+      message: `A payment of Rs. ${(params.amountPaisa / 100).toLocaleString('en-PK')} (${params.paymentMethod}) has been recorded on your account.`,
+      relatedEntityType: 'Payment',
+      relatedEntityId: String(payment._id),
+      session,
+    });
+
+    await recordAuditLog({
+      actorUserId: params.actorUserId,
+      actorRole: 'PROVIDER_ADMIN',
+      providerId: params.providerId,
+      action: 'RECORD_PROVIDER_CUSTOMER_PAYMENT',
+      entityType: 'Payment',
+      entityId: String(payment._id),
+      after: {
+        customerId: String(customer._id),
+        amountPaisa: params.amountPaisa,
+        paymentMethod: params.paymentMethod,
+        collectedByWorkerId: workerObjId ? String(workerObjId) : null,
+        allocations: allocRes.allocations,
+        unallocatedCreditPaisa: allocRes.unallocatedCreditPaisa,
+      },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      session,
+    });
+
+    return {
+      payment,
+      duplicate: false,
+      unallocatedCreditPaisa: allocRes.unallocatedCreditPaisa,
+      allocations: allocRes.allocations,
+    };
+  });
+}
+
+export async function allocateCustomerAvailableCredit(params: {
+  providerId: Types.ObjectId;
+  customerId: string;
+  actorUserId: Types.ObjectId;
+  selectedInvoiceIds?: string[] | null;
+  maxAmountPaisa?: number;
+  ipAddress?: string;
+  userAgent?: string;
+}) {
+  return runInTransaction(async (session) => {
+    const customer = await CustomerModel.findOne({
+      _id: params.customerId,
+      providerId: params.providerId,
+    })
+      .session(session)
+      .lean();
+    if (!customer) throw new Error('Customer not found');
+
+    const verifiedPayments = await PaymentModel.find({
+      providerId: params.providerId,
+      customerId: customer._id,
+      verificationStatus: 'VERIFIED',
+      paymentSource: { $ne: 'REVERSAL' },
+      amountPaisa: { $gt: 0 },
+    })
+      .sort({ createdAt: 1 })
+      .session(session)
+      .lean();
+
+    if (verifiedPayments.length === 0) {
+      throw new Error('Customer has no available credit');
+    }
+
+    const paymentIds = verifiedPayments.map((p) => p._id);
+    const paymentAllocRows = await PaymentAllocationModel.aggregate([
+      { $match: { paymentId: { $in: paymentIds } } },
+      { $group: { _id: '$paymentId', totalAllocated: { $sum: '$allocatedAmountPaisa' } } },
+    ]).session(session);
+
+    const usedByPayment = new Map<string, number>();
+    let totalVerified = 0;
+    let totalUsed = 0;
+
+    for (const row of paymentAllocRows) {
+      usedByPayment.set(String(row._id), row.totalAllocated);
+    }
+    const paymentSources: Array<{ id: Types.ObjectId; remainingCreditPaisa: number }> = [];
+    for (const p of verifiedPayments) {
+      totalVerified += p.amountPaisa;
+      const used = usedByPayment.get(String(p._id)) || 0;
+      totalUsed += used;
+      const avail = Math.max(0, p.amountPaisa - used);
+      if (avail > 0) {
+        paymentSources.push({ id: p._id, remainingCreditPaisa: avail });
+      }
+    }
+
+    const availableCreditPaisa = Math.max(0, totalVerified - totalUsed);
+    if (availableCreditPaisa <= 0) {
+      throw new Error('No unallocated customer credit available');
+    }
+
+    const invoices = await InvoiceModel.find({
+      providerId: params.providerId,
+      customerId: customer._id,
+      status: { $ne: 'CANCELLED' },
+    })
+      .sort({ billingPeriod: 1 })
+      .session(session)
+      .lean();
+
+    const invoiceIds = invoices.map((i) => i._id);
+    const invAllocRows = await PaymentAllocationModel.aggregate([
+      { $match: { invoiceId: { $in: invoiceIds } } },
+      { $group: { _id: '$invoiceId', totalAllocated: { $sum: '$allocatedAmountPaisa' } } },
+    ]).session(session);
+    const invAllocMap = new Map(invAllocRows.map((r) => [String(r._id), r.totalAllocated]));
+
+    const allocatable: AllocatableInvoice[] = invoices.map((inv) => ({
+      id: String(inv._id),
+      billingPeriod: inv.billingPeriod,
+      amountDuePaisa: inv.amountDuePaisa,
+      allocatedPaisa: invAllocMap.get(String(inv._id)) || 0,
+      dueDate: inv.dueDate,
+      status: inv.status,
+    }));
+
+    const plan = planCreditAllocation({
+      availableCreditPaisa,
+      maxAllocatePaisa: params.maxAmountPaisa,
+      invoices: allocatable,
+      selectedInvoiceIds: params.selectedInvoiceIds,
+    });
+
+    if (plan.allocations.length === 0) {
+      throw new Error('No unpaid balances matched for credit allocation');
+    }
+
+    // Match each planned invoice allocation to verified payment(s) carrying unallocated credit (FIFO)
+    const docsToInsert: Array<{
+      providerId: Types.ObjectId;
+      customerId: Types.ObjectId;
+      paymentId: Types.ObjectId;
+      invoiceId: string;
+      allocatedAmountPaisa: number;
+    }> = [];
+
+    let srcIdx = 0;
+    for (const target of plan.allocations) {
+      let need = target.allocatedAmountPaisa;
+      while (need > 0 && srcIdx < paymentSources.length) {
+        const src = paymentSources[srcIdx];
+        if (src.remainingCreditPaisa <= 0) {
+          srcIdx++;
+          continue;
+        }
+        const take = Math.min(need, src.remainingCreditPaisa);
+        docsToInsert.push({
+          providerId: params.providerId,
+          customerId: customer._id,
+          paymentId: src.id,
+          invoiceId: target.invoiceId,
+          allocatedAmountPaisa: take,
+        });
+        src.remainingCreditPaisa -= take;
+        need -= take;
+        if (src.remainingCreditPaisa === 0) srcIdx++;
+      }
+
+      await InvoiceModel.updateOne(
+        { _id: target.invoiceId },
+        { $set: { status: target.newStatus } },
+        { session }
+      );
+    }
+
+    await PaymentAllocationModel.insertMany(docsToInsert, { session });
+
+    const totalAllocatedNow = plan.allocations.reduce((s, a) => s + a.allocatedAmountPaisa, 0);
+
+    await recordAuditLog({
+      actorUserId: params.actorUserId,
+      actorRole: 'PROVIDER_ADMIN',
+      providerId: params.providerId,
+      action: 'ALLOCATE_CUSTOMER_CREDIT',
+      entityType: 'Customer',
+      entityId: String(customer._id),
+      after: {
+        allocatedAmountPaisa: totalAllocatedNow,
+        remainingCreditPaisa: plan.unallocatedCreditPaisa,
+        allocations: plan.allocations,
+      },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      session,
+    });
+
+    return {
+      allocatedAmountPaisa: totalAllocatedNow,
+      remainingCreditPaisa: plan.unallocatedCreditPaisa,
+      allocations: plan.allocations,
+    };
+  });
+}
+

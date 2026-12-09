@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { Types } from 'mongoose';
 import {
   AreaModel,
   CashHandoverModel,
@@ -24,6 +25,45 @@ import { getCurrentBillingPeriod } from '../../lib/utils/timezone';
 const router = Router();
 
 router.use(requireAuth(['WORKER']));
+
+async function getAllocatedBillingPeriods(
+  providerId: Types.ObjectId,
+  paymentIds: Types.ObjectId[]
+): Promise<Map<string, string[]>> {
+  const periodsByPaymentId = new Map<string, string[]>();
+  if (paymentIds.length === 0) return periodsByPaymentId;
+
+  const allocations = await PaymentAllocationModel.find({
+    providerId,
+    paymentId: { $in: paymentIds },
+  })
+    .select('paymentId invoiceId')
+    .lean();
+  if (allocations.length === 0) return periodsByPaymentId;
+
+  const invoices = await InvoiceModel.find({
+    providerId,
+    _id: { $in: allocations.map((allocation) => allocation.invoiceId) },
+  })
+    .select('_id billingPeriod')
+    .lean();
+  const billingPeriodByInvoiceId = new Map(
+    invoices.map((invoice) => [String(invoice._id), invoice.billingPeriod])
+  );
+
+  for (const allocation of allocations) {
+    const billingPeriod = billingPeriodByInvoiceId.get(String(allocation.invoiceId));
+    if (!billingPeriod) continue;
+
+    const paymentId = String(allocation.paymentId);
+    const periods = periodsByPaymentId.get(paymentId) || [];
+    if (!periods.includes(billingPeriod)) periods.push(billingPeriod);
+    periodsByPaymentId.set(paymentId, periods);
+  }
+
+  for (const periods of periodsByPaymentId.values()) periods.sort();
+  return periodsByPaymentId;
+}
 
 router.get('/dashboard', async (req, res, next) => {
   try {
@@ -61,6 +101,10 @@ router.get('/dashboard', async (req, res, next) => {
           .limit(20)
           .lean(),
       ]);
+    const allocatedPeriodsByPaymentId = await getAllocatedBillingPeriods(
+      providerId,
+      recentCollections.map((payment) => payment._id)
+    );
 
     return res.json({
       worker: {
@@ -77,6 +121,7 @@ router.get('/dashboard', async (req, res, next) => {
         customerPhone: (c.customerId as unknown as { phone?: string })?.phone || '',
         amountPaisa: c.amountPaisa,
         targetBillingPeriod: c.targetBillingPeriod,
+        allocatedBillingPeriods: allocatedPeriodsByPaymentId.get(String(c._id)) || [],
         paymentSource: c.paymentSource,
         verificationStatus: c.verificationStatus,
         notes: c.notes,
@@ -104,6 +149,7 @@ router.get('/customers', async (req, res, next) => {
     const workerId = auth.workerId!;
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const areaId = typeof req.query.areaId === 'string' ? req.query.areaId : 'ALL';
+    const currentBillingPeriod = getCurrentBillingPeriod();
 
     const worker = await WorkerModel.findOne({ _id: workerId, providerId }).lean();
     if (!worker) return res.status(404).json({ error: 'Worker not found' });
@@ -121,7 +167,14 @@ router.get('/customers', async (req, res, next) => {
 
     const customerIds = customers.map((c) => c._id);
     const invoiceSummary = await InvoiceModel.aggregate([
-      { $match: { providerId, customerId: { $in: customerIds } } },
+      {
+        $match: {
+          providerId,
+          customerId: { $in: customerIds },
+          billingPeriod: { $lte: currentBillingPeriod },
+          status: { $ne: 'CANCELLED' },
+        },
+      },
       {
         $lookup: {
           from: 'paymentallocations',
@@ -179,9 +232,7 @@ router.get('/customers/:id', async (req, res, next) => {
     const providerId = auth.providerId!;
     const workerId = auth.workerId!;
 
-    const customer = await CustomerModel.findOne({ _id: req.params.id, providerId })
-      .populate('areaId', 'name')
-      .lean();
+    const customer = await CustomerModel.findOne({ _id: req.params.id, providerId }).lean();
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
     const allowed = await canWorkerAccessCustomer(workerId, providerId, customer);
@@ -189,7 +240,8 @@ router.get('/customers/:id', async (req, res, next) => {
       return res.status(403).json({ error: 'Customer is outside your assigned areas' });
     }
 
-    const [invoices, allocations] = await Promise.all([
+    const [area, invoices, allocations] = await Promise.all([
+      AreaModel.findOne({ _id: customer.areaId, providerId }).select('name').lean(),
       InvoiceModel.find({ providerId, customerId: customer._id })
         .sort({ billingPeriod: -1 })
         .lean(),
@@ -202,14 +254,36 @@ router.get('/customers/:id', async (req, res, next) => {
       allocMap.set(k, (allocMap.get(k) || 0) + a.allocatedAmountPaisa);
     }
 
+    const {
+      buildInvoiceNumber,
+      computeCustomerCycleDates,
+      getBillingCycleAnchorDay,
+    } = await import('../../lib/utils/timezone');
+    const anchorDay = getBillingCycleAnchorDay(
+      customer.billingStartDate,
+      customer.billingCycleAnchorDay
+    );
+
     let totalOutstandingPaisa = 0;
     const enrichedInvoices = invoices.map((inv) => {
-      const paidPaisa = allocMap.get(String(inv._id)) || 0;
-      const remainingPaisa = Math.max(0, inv.amountDuePaisa - paidPaisa);
+      const id = String(inv._id);
+      const paidPaisa = allocMap.get(id) || 0;
+      const remainingPaisa =
+        inv.status === 'CANCELLED' ? 0 : Math.max(0, inv.amountDuePaisa - paidPaisa);
       totalOutstandingPaisa += remainingPaisa;
-      return {
-        id: String(inv._id),
+      const cycle = computeCustomerCycleDates({
         billingPeriod: inv.billingPeriod,
+        anchorDay,
+        billingStartDate: customer.billingStartDate,
+        dueDay: customer.dueDay,
+        graceDays: customer.graceDays,
+      });
+      return {
+        id,
+        invoiceNumber: inv.invoiceNumber || buildInvoiceNumber(inv.billingPeriod, id),
+        billingPeriod: inv.billingPeriod,
+        periodStartDate: inv.periodStartDate || cycle.periodStartDate,
+        periodEndDate: inv.periodEndDate || cycle.periodEndDate,
         amountDuePaisa: inv.amountDuePaisa,
         paidPaisa,
         remainingPaisa,
@@ -217,6 +291,10 @@ router.get('/customers/:id', async (req, res, next) => {
         dueDate: inv.dueDate,
       };
     });
+    const currentBillingPeriod = getCurrentBillingPeriod();
+    const collectibleOutstandingPaisa = enrichedInvoices
+      .filter((invoice) => invoice.billingPeriod <= currentBillingPeriod)
+      .reduce((total, invoice) => total + invoice.remainingPaisa, 0);
 
     return res.json({
       customer: {
@@ -224,11 +302,13 @@ router.get('/customers/:id', async (req, res, next) => {
         name: customer.name,
         phone: customer.phone,
         address: customer.address,
-        areaName: (customer.areaId as unknown as { name?: string })?.name || '',
+        areaName: area?.name || '',
         packageSpeed: customer.packageSpeed,
         monthlyPricePaisa: customer.monthlyPricePaisa,
+        billingCycleAnchorDay: anchorDay,
         totalOutstandingPaisa,
-        currentBillingPeriod: getCurrentBillingPeriod(),
+        collectibleOutstandingPaisa,
+        currentBillingPeriod,
       },
       invoices: enrichedInvoices,
     });
@@ -248,6 +328,10 @@ router.get('/collections', async (req, res, next) => {
       .limit(100)
       .populate('customerId', 'name phone')
       .lean();
+    const allocatedPeriodsByPaymentId = await getAllocatedBillingPeriods(
+      auth.providerId!,
+      collections.map((payment) => payment._id)
+    );
 
     return res.json({
       collections: collections.map((c) => ({
@@ -256,6 +340,7 @@ router.get('/collections', async (req, res, next) => {
         customerPhone: (c.customerId as unknown as { phone?: string })?.phone || '',
         amountPaisa: c.amountPaisa,
         targetBillingPeriod: c.targetBillingPeriod,
+        allocatedBillingPeriods: allocatedPeriodsByPaymentId.get(String(c._id)) || [],
         paymentSource: c.paymentSource,
         verificationStatus: c.verificationStatus,
         notes: c.notes,

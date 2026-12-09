@@ -95,6 +95,12 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
 
   const periods = listRecentPeriods(3).reverse(); // e.g. [Oct, Nov, Dec]
   const [prev2Period, prev1Period, currentPeriod] = periods;
+  const {
+    addMonthsToBillingPeriod,
+    buildInvoiceNumber,
+    computeCustomerCycleDates,
+  } = await import('../../lib/utils/timezone');
+  const nextPeriod = addMonthsToBillingPeriod(currentPeriod, 1);
 
   // Use deterministic sample passwords for demo provider & worker accounts (user-selectable demo accounts shown on login)
   const demoProviderHash = await hashPassword('Provider@123');
@@ -114,8 +120,6 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     phone: '923001112233',
     supportPhone: '923001112233',
     userId: p1User._id,
-    createdBySuperAdminId: new Types.ObjectId(superAdminUserId),
-    monthlySoftwareFeePaisa: 1500000,
     status: 'ACTIVE',
   });
   p1User.providerId = p1._id;
@@ -168,14 +172,14 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
   await p1Worker2User.save();
 
   const p1CustomersSpec = [
-    { name: 'Ali Hassan', phone: '923331000001', addr: 'House 14, Block 13-D', area: p1Areas[0]._id, w: p1Worker1._id, pkg: '20 Mbps Fiber', price: 200000, state: 'PARTIAL' },
-    { name: 'Sara Khan', phone: '923331000002', addr: 'Flat 4B, Block 13-A', area: p1Areas[0]._id, w: p1Worker1._id, pkg: '30 Mbps Fiber + Cable', price: 280000, state: 'PAID' },
-    { name: 'Usman Tariq', phone: '923331000003', addr: 'Plot 22, Block H', area: p1Areas[1]._id, w: p1Worker2._id, pkg: '15 Mbps Home', price: 180000, state: 'OVERDUE' },
-    { name: 'Zainab Farooq', phone: '923331000004', addr: 'House 89, Block H', area: p1Areas[1]._id, w: p1Worker2._id, pkg: '50 Mbps Pro', price: 380000, state: 'PAID' },
-    { name: 'Hamza Sheikh', phone: '923331000005', addr: 'Suite 3, PECHS Block 6', area: p1Areas[2]._id, w: p1Worker1._id, pkg: '25 Mbps + HD Cable', price: 250000, state: 'PENDING_SCREENSHOT' },
-    { name: 'Kamran Qureshi', phone: '923331000006', addr: 'House 51, Block 13-C', area: p1Areas[0]._id, w: p1Worker1._id, pkg: '10 Mbps Cable + Net', price: 150000, state: 'PAID' },
-    { name: 'Nadia Javed', phone: '923331000007', addr: 'House 7, Block H', area: p1Areas[1]._id, w: p1Worker2._id, pkg: '20 Mbps Fiber', price: 200000, state: 'PENDING' },
-    { name: 'Faisal Mahmood', phone: '923331000008', addr: 'Plot 19, PECHS Block 6', area: p1Areas[2]._id, w: p1Worker1._id, pkg: '40 Mbps Business', price: 420000, state: 'PARTIAL' },
+    { name: 'Ali Hassan', phone: '923331000001', addr: 'House 14, Block 13-D', area: p1Areas[0]._id, w: p1Worker1._id, pkg: '20 Mbps Fiber', price: 200000, state: 'PARTIAL', anchorDay: 1, dueDay: 15 },
+    { name: 'Sara Khan', phone: '923331000002', addr: 'Flat 4B, Block 13-A', area: p1Areas[0]._id, w: p1Worker1._id, pkg: '30 Mbps Fiber + Cable', price: 280000, state: 'PAID_WITH_CREDIT', anchorDay: 1, dueDay: 15 },
+    { name: 'Usman Tariq', phone: '923331000003', addr: 'Plot 22, Block H', area: p1Areas[1]._id, w: p1Worker2._id, pkg: '15 Mbps Home', price: 180000, state: 'OVERDUE', anchorDay: 1, dueDay: 3 },
+    { name: 'Zainab Farooq', phone: '923331000004', addr: 'House 89, Block H', area: p1Areas[1]._id, w: p1Worker2._id, pkg: '50 Mbps Pro', price: 380000, state: 'PAID', anchorDay: 1, dueDay: 15 },
+    { name: 'Hamza Sheikh', phone: '923331000005', addr: 'Suite 3, PECHS Block 6', area: p1Areas[2]._id, w: p1Worker1._id, pkg: '25 Mbps + HD Cable', price: 250000, state: 'PENDING_SCREENSHOT', anchorDay: 1, dueDay: 20 },
+    { name: 'Kamran Qureshi', phone: '923331000006', addr: 'House 51, Block 13-C', area: p1Areas[0]._id, w: p1Worker1._id, pkg: '10 Mbps Cable + Net', price: 150000, state: 'PAID', anchorDay: 1, dueDay: 15 },
+    { name: 'Nadia Javed', phone: '923331000007', addr: 'House 7, Block H', area: p1Areas[1]._id, w: p1Worker2._id, pkg: '20 Mbps Fiber', price: 200000, state: 'PENDING', anchorDay: 25, dueDay: 5 },
+    { name: 'Faisal Mahmood', phone: '923331000008', addr: 'Plot 19, PECHS Block 6', area: p1Areas[2]._id, w: p1Worker1._id, pkg: '40 Mbps Business', price: 420000, state: 'PARTIAL', anchorDay: 1, dueDay: 20 },
   ];
 
   const receiptPng = createSampleReceiptPngBuffer();
@@ -191,10 +195,12 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
       name: spec.name,
       phone: spec.phone,
       address: spec.addr,
+      serviceType: spec.pkg.toLowerCase().includes('cable') ? 'BOTH' : 'WIFI',
       packageSpeed: spec.pkg,
       monthlyPricePaisa: spec.price,
-      billingStartDate: new Date(Date.UTC(2026, 0, 1)),
-      dueDay: spec.state === 'OVERDUE' ? 3 : 20,
+      billingStartDate: new Date(Date.UTC(2026, 0, spec.anchorDay)),
+      billingCycleAnchorDay: spec.anchorDay,
+      dueDay: spec.dueDay,
       assignedWorkerIds: [spec.w],
       portalTokenHash: portalHash,
       status: 'ACTIVE',
@@ -202,14 +208,26 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
 
     // Previous 2 months paid cleanly
     for (const oldPeriod of [prev2Period, prev1Period]) {
+      const cycle = computeCustomerCycleDates({
+        billingPeriod: oldPeriod,
+        anchorDay: spec.anchorDay,
+        dueDay: spec.dueDay,
+      });
+      const oldInvId = new Types.ObjectId();
       const oldInv = await InvoiceModel.create({
+        _id: oldInvId,
         providerId: p1._id,
         customerId: customer._id,
         billingPeriod: oldPeriod,
+        invoiceNumber: buildInvoiceNumber(oldPeriod, String(oldInvId)),
+        periodStartDate: cycle.periodStartDate,
+        periodEndDate: cycle.periodEndDate,
         packageSpeedSnapshot: spec.pkg,
         monthlyPricePaisa: spec.price,
+        originalAmountPaisa: spec.price,
+        adjustmentPaisa: 0,
         amountDuePaisa: spec.price,
-        dueDate: computeDueDateForPeriod(oldPeriod, 10),
+        dueDate: cycle.dueDate,
         status: 'PAID',
       });
 
@@ -237,9 +255,13 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     }
 
     // Current month invoice
-    const dueDate = computeDueDateForPeriod(currentPeriod, spec.state === 'OVERDUE' ? 3 : 25);
+    const curCycle = computeCustomerCycleDates({
+      billingPeriod: currentPeriod,
+      anchorDay: spec.anchorDay,
+      dueDay: spec.dueDay,
+    });
     const curStatus =
-      spec.state === 'PAID'
+      spec.state === 'PAID' || spec.state === 'PAID_WITH_CREDIT'
         ? 'PAID'
         : spec.state === 'PARTIAL'
         ? 'PARTIAL'
@@ -247,23 +269,31 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
         ? 'OVERDUE'
         : 'PENDING';
 
+    const curInvId = new Types.ObjectId();
     const curInv = await InvoiceModel.create({
+      _id: curInvId,
       providerId: p1._id,
       customerId: customer._id,
       billingPeriod: currentPeriod,
+      invoiceNumber: buildInvoiceNumber(currentPeriod, String(curInvId)),
+      periodStartDate: curCycle.periodStartDate,
+      periodEndDate: curCycle.periodEndDate,
       packageSpeedSnapshot: spec.pkg,
       monthlyPricePaisa: spec.price,
+      originalAmountPaisa: spec.price,
+      adjustmentPaisa: 0,
       amountDuePaisa: spec.price,
-      dueDate,
+      dueDate: curCycle.dueDate,
       status: curStatus,
     });
 
-    if (spec.state === 'PAID') {
+    if (spec.state === 'PAID' || spec.state === 'PAID_WITH_CREDIT') {
+      const extraCredit = spec.state === 'PAID_WITH_CREDIT' ? 100000 : 0; // Rs 1,000 advance credit
       const pay = await PaymentModel.create({
         providerId: p1._id,
         customerId: customer._id,
         targetBillingPeriod: currentPeriod,
-        amountPaisa: spec.price,
+        amountPaisa: spec.price + extraCredit,
         paymentMethod: 'CASH',
         paymentSource: 'WORKER_CASH',
         transactionReference: `CASH-${spec.phone.slice(-4)}`,
@@ -271,6 +301,7 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
         verificationStatus: 'VERIFIED',
         verifiedByUserId: p1Worker1User._id,
         verifiedAt: new Date(),
+        notes: extraCredit > 0 ? 'Includes Rs. 1,000 advance credit' : '',
       });
       createdP1Payments.push(pay);
       await PaymentAllocationModel.create({
@@ -280,6 +311,32 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
         invoiceId: curInv._id,
         allocatedAmountPaisa: spec.price,
       });
+
+      if (spec.state === 'PAID_WITH_CREDIT') {
+        // Also generate next upcoming cycle invoice as UPCOMING for demonstration
+        const nextCycle = computeCustomerCycleDates({
+          billingPeriod: nextPeriod,
+          anchorDay: spec.anchorDay,
+          dueDay: spec.dueDay,
+        });
+        const nextInvId = new Types.ObjectId();
+        await InvoiceModel.create({
+          _id: nextInvId,
+          providerId: p1._id,
+          customerId: customer._id,
+          billingPeriod: nextPeriod,
+          invoiceNumber: buildInvoiceNumber(nextPeriod, String(nextInvId)),
+          periodStartDate: nextCycle.periodStartDate,
+          periodEndDate: nextCycle.periodEndDate,
+          packageSpeedSnapshot: spec.pkg,
+          monthlyPricePaisa: spec.price,
+          originalAmountPaisa: spec.price,
+          adjustmentPaisa: 0,
+          amountDuePaisa: spec.price,
+          dueDate: nextCycle.dueDate,
+          status: 'PENDING',
+        });
+      }
     } else if (spec.state === 'PARTIAL') {
       const partialAmt = Math.round(spec.price * 0.6);
       const pay = await PaymentModel.create({
@@ -381,8 +438,6 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     phone: '923004445566',
     supportPhone: '923004445566',
     userId: p2User._id,
-    createdBySuperAdminId: new Types.ObjectId(superAdminUserId),
-    monthlySoftwareFeePaisa: 1200000,
     status: 'ACTIVE',
   });
   p2User.providerId = p2._id;
@@ -473,7 +528,6 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     dueDate: computeDueDateForPeriod(currentPeriod, 25),
     status: 'PENDING',
     createdByUserId: superAdminUserId,
-    isRecurring: true,
   });
 
   const settlePayId = new Types.ObjectId();
@@ -524,7 +578,6 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
     dueDate: computeDueDateForPeriod(currentPeriod, 25),
     status: 'PENDING',
     createdByUserId: superAdminUserId,
-    isRecurring: true,
   });
 
   // Notifications

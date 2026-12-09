@@ -102,33 +102,80 @@ router.get('/:token', portalRateLimit, async (req, res, next) => {
 
     let totalVerifiedPaymentsPaisa = 0;
     for (const p of payments) {
-      if (p.verificationStatus === 'VERIFIED') {
+      if (p.verificationStatus === 'VERIFIED' && p.paymentSource !== 'REVERSAL' && p.amountPaisa > 0) {
         totalVerifiedPaymentsPaisa += p.amountPaisa;
       }
     }
 
+    const {
+      buildInvoiceNumber,
+      computeCustomerCycleDates,
+      getBillingCycleAnchorDay,
+      getCurrentBillingPeriod,
+    } = await import('../../lib/utils/timezone');
+    const { getInvoiceTimelineStatus } = await import('../../lib/billing/allocations');
+
+    const now = new Date();
+    const currentPeriod = getCurrentBillingPeriod(now);
+    const anchorDay = getBillingCycleAnchorDay(
+      customer.billingStartDate,
+      customer.billingCycleAnchorDay
+    );
+
     const enrichedInvoices = invoices.map((inv) => {
-      const paidPaisa = allocMap.get(String(inv._id)) || 0;
-      return {
-        id: String(inv._id),
+      const id = String(inv._id);
+      const paidPaisa = allocMap.get(id) || 0;
+      const cycle = computeCustomerCycleDates({
         billingPeriod: inv.billingPeriod,
+        anchorDay,
+        billingStartDate: customer.billingStartDate,
+        dueDay: customer.dueDay,
+        graceDays: customer.graceDays,
+      });
+      const periodStartDate = inv.periodStartDate || cycle.periodStartDate;
+      const periodEndDate = inv.periodEndDate || cycle.periodEndDate;
+      const invoiceNumber = inv.invoiceNumber || buildInvoiceNumber(inv.billingPeriod, id);
+      const timelineStatus = getInvoiceTimelineStatus({
+        status: inv.status,
+        billingPeriod: inv.billingPeriod,
+        periodStartDate,
+        dueDate: inv.dueDate,
+        amountDuePaisa: inv.amountDuePaisa,
+        allocatedPaisa: paidPaisa,
+        currentBillingPeriod: currentPeriod,
+        now,
+      });
+      return {
+        id,
+        invoiceNumber,
+        billingPeriod: inv.billingPeriod,
+        periodStartDate,
+        periodEndDate,
         packageSpeedSnapshot: inv.packageSpeedSnapshot,
         amountDuePaisa: inv.amountDuePaisa,
         paidPaisa,
-        remainingPaisa: Math.max(0, inv.amountDuePaisa - paidPaisa),
+        remainingPaisa:
+          inv.status === 'CANCELLED' ? 0 : Math.max(0, inv.amountDuePaisa - paidPaisa),
         dueDate: inv.dueDate,
         status: inv.status,
+        timelineStatus,
       };
     });
 
     const summary = calculateCustomerFinancialSummary({
       invoices: enrichedInvoices.map((i) => ({
+        billingPeriod: i.billingPeriod,
+        periodStartDate: i.periodStartDate,
+        periodEndDate: i.periodEndDate,
+        dueDate: i.dueDate,
         amountDuePaisa: i.amountDuePaisa,
         allocatedPaisa: i.paidPaisa,
         status: i.status,
       })),
       totalVerifiedPaymentsPaisa,
       totalAllocatedPaisa,
+      currentBillingPeriod: currentPeriod,
+      now,
     });
 
     return res.json({
@@ -142,6 +189,7 @@ router.get('/:token', portalRateLimit, async (req, res, next) => {
         areaName: (customer.areaId as unknown as { name?: string })?.name || '',
         packageSpeed: customer.packageSpeed,
         monthlyPricePaisa: customer.monthlyPricePaisa,
+        billingCycleAnchorDay: anchorDay,
         status: customer.status,
       },
       summary,

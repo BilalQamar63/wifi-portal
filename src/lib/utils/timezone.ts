@@ -91,3 +91,140 @@ export function formatKarachiDate(dateInput: Date | string): string {
     day: '2-digit',
   }).format(date);
 }
+
+export function addMonthsToBillingPeriod(billingPeriod: string, offsetMonths: number): string {
+  if (!isValidBillingPeriod(billingPeriod)) return billingPeriod;
+  const [yearStr, monthStr] = billingPeriod.split('-');
+  const totalMonths = Number(yearStr) * 12 + (Number(monthStr) - 1) + offsetMonths;
+  const y = Math.floor(totalMonths / 12);
+  const m = (totalMonths % 12) + 1;
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+export function compareBillingPeriods(a: string, b: string): number {
+  return a.localeCompare(b);
+}
+
+export function getBillingCycleAnchorDay(
+  billingStartDate: Date | string | null | undefined,
+  explicitAnchorDay?: number | null
+): number {
+  if (
+    typeof explicitAnchorDay === 'number' &&
+    Number.isInteger(explicitAnchorDay) &&
+    explicitAnchorDay >= 1 &&
+    explicitAnchorDay <= 31
+  ) {
+    return explicitAnchorDay;
+  }
+  if (!billingStartDate) return 1;
+  const d = typeof billingStartDate === 'string' ? new Date(billingStartDate) : billingStartDate;
+  if (Number.isNaN(d.getTime())) return 1;
+  return getKarachiDateParts(d).day;
+}
+
+/**
+ * Computes exact customer-specific billing period boundaries using [periodStartDate, periodEndDate)
+ * (start-inclusive, end-exclusive) and preserves anchorDay with explicit month-end clamping
+ * (e.g. Jan 31 -> Feb 28/29 -> Mar 31, or Dec 25 -> Jan 25 crossing calendar year).
+ */
+export function computeCustomerCycleDates(params: {
+  billingPeriod: string;
+  anchorDay?: number | null;
+  billingStartDate?: Date | string | null;
+  dueDay?: number | null;
+  graceDays?: number | null;
+}): {
+  anchorDay: number;
+  periodStartDate: Date;
+  periodEndDate: Date;
+  dueDate: Date;
+  crossesMonth: boolean;
+  crossesYear: boolean;
+} {
+  if (!isValidBillingPeriod(params.billingPeriod)) {
+    throw new Error(`Invalid billing period: ${params.billingPeriod}`);
+  }
+  const anchorDay = getBillingCycleAnchorDay(params.billingStartDate, params.anchorDay);
+  const [startYearStr, startMonthStr] = params.billingPeriod.split('-');
+  const startYear = Number(startYearStr);
+  const startMonth = Number(startMonthStr);
+  const lastDayStart = new Date(Date.UTC(startYear, startMonth, 0)).getUTCDate();
+  const clampedStartDay = Math.max(1, Math.min(anchorDay, lastDayStart));
+
+  const nextPeriod = addMonthsToBillingPeriod(params.billingPeriod, 1);
+  const [endYearStr, endMonthStr] = nextPeriod.split('-');
+  const endYear = Number(endYearStr);
+  const endMonth = Number(endMonthStr);
+  const lastDayEnd = new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
+  const clampedEndDay = Math.max(1, Math.min(anchorDay, lastDayEnd));
+
+  // Store at 00:00:00 UTC (= 05:00:00 Asia/Karachi) so both UTC & Asia/Karachi resolve to identical calendar dates
+  const periodStartDate = new Date(Date.UTC(startYear, startMonth - 1, clampedStartDay, 0, 0, 0, 0));
+  const periodEndDate = new Date(Date.UTC(endYear, endMonth - 1, clampedEndDay, 0, 0, 0, 0));
+
+  let dueDate: Date;
+  if (typeof params.graceDays === 'number' && params.graceDays >= 0) {
+    const graceMs = params.graceDays * 24 * 60 * 60 * 1000;
+    const target = new Date(periodStartDate.getTime() + graceMs);
+    dueDate = new Date(
+      Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate(), 18, 59, 59, 999)
+    );
+  } else {
+    const dueDay = Math.max(1, Math.min(31, params.dueDay ?? Math.min(28, anchorDay + 10)));
+    if (anchorDay === 1) {
+      dueDate = computeDueDateForPeriod(params.billingPeriod, dueDay);
+    } else if (dueDay >= clampedStartDay) {
+      const clampedDue = Math.min(dueDay, lastDayStart);
+      dueDate = new Date(Date.UTC(startYear, startMonth - 1, clampedDue, 18, 59, 59, 999));
+    } else {
+      // Due day falls in the second half of the cycle (next calendar month)
+      const clampedDue = Math.min(dueDay, lastDayEnd);
+      dueDate = new Date(Date.UTC(endYear, endMonth - 1, clampedDue, 18, 59, 59, 999));
+    }
+  }
+
+  return {
+    anchorDay,
+    periodStartDate,
+    periodEndDate,
+    dueDate,
+    crossesMonth: startYear !== endYear || startMonth !== endMonth,
+    crossesYear: startYear !== endYear,
+  };
+}
+
+export function formatBillingDateRange(
+  startInput: Date | string,
+  endInput: Date | string,
+  options?: { includeYear?: 'auto' | 'always' | 'never' }
+): string {
+  const start = typeof startInput === 'string' ? new Date(startInput) : startInput;
+  const end = typeof endInput === 'string' ? new Date(endInput) : endInput;
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return '';
+
+  const sParts = getKarachiDateParts(start);
+  const eParts = getKarachiDateParts(end);
+  const includeYearMode = options?.includeYear ?? 'auto';
+  const showYear =
+    includeYearMode === 'always' || (includeYearMode === 'auto' && sParts.year !== eParts.year);
+
+  const fmtMonth = (d: Date) =>
+    new Intl.DateTimeFormat('en-US', { timeZone: KARACHI_TZ, month: 'short' }).format(d);
+
+  const sLabel = showYear
+    ? `${sParts.day} ${fmtMonth(start)} ${sParts.year}`
+    : `${sParts.day} ${fmtMonth(start)}`;
+  const eLabel = showYear
+    ? `${eParts.day} ${fmtMonth(end)} ${eParts.year}`
+    : `${eParts.day} ${fmtMonth(end)}`;
+
+  return `${sLabel} – ${eLabel}`;
+}
+
+export function buildInvoiceNumber(billingPeriod: string, uniqueId: string): string {
+  const compactPeriod = billingPeriod.replace('-', '');
+  const suffix = uniqueId.slice(-5).toUpperCase();
+  return `INV-${compactPeriod}-${suffix}`;
+}
+

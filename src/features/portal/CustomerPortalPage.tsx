@@ -42,6 +42,7 @@ import { AuthorizedReceiptDialog } from '../../components/common/AuthorizedRecei
 import { formatPkr } from '../../lib/utils/money';
 import { formatDisplayPhone } from '../../lib/utils/phone';
 import {
+  formatBillingDateRange,
   formatKarachiDateTime,
   formatPeriodLabel,
   getCurrentBillingPeriod,
@@ -359,11 +360,19 @@ export const CustomerPortalPage: React.FC = () => {
                       backgroundColor: '#F8FAFC',
                     }}
                   >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700, color: '#0F172A' }}>
-                        {formatPeriodLabel(inv.billingPeriod)}
-                      </Typography>
-                      <StatusBadge status={inv.status} />
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: '#0F172A' }}>
+                          {formatPeriodLabel(inv.billingPeriod)}
+                        </Typography>
+                        {inv.periodStartDate && inv.periodEndDate && (
+                          <Typography variant="caption" color="text.secondary">
+                            {inv.invoiceNumber ? `${inv.invoiceNumber} · ` : ''}
+                            {formatBillingDateRange(inv.periodStartDate, inv.periodEndDate)}
+                          </Typography>
+                        )}
+                      </Box>
+                      <StatusBadge status={inv.timelineStatus || inv.status} />
                     </Box>
                     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 1 }}>
                       <Box>
@@ -418,8 +427,16 @@ export const CustomerPortalPage: React.FC = () => {
                   ) : (
                     data.invoices.map((inv: any) => (
                       <TableRow key={inv.id}>
-                        <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
-                          {formatPeriodLabel(inv.billingPeriod)}
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            {formatPeriodLabel(inv.billingPeriod)}
+                          </Typography>
+                          {inv.periodStartDate && inv.periodEndDate && (
+                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                              {inv.invoiceNumber ? `${inv.invoiceNumber} · ` : ''}
+                              {formatBillingDateRange(inv.periodStartDate, inv.periodEndDate)}
+                            </Typography>
+                          )}
                         </TableCell>
                         <TableCell align="right" className="tabular-nums" sx={{ whiteSpace: 'nowrap' }}>
                           {formatPkr(inv.amountDuePaisa)}
@@ -430,7 +447,7 @@ export const CustomerPortalPage: React.FC = () => {
                         <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                           {formatPkr(inv.remainingPaisa)}
                         </TableCell>
-                        <TableCell><StatusBadge status={inv.status} /></TableCell>
+                        <TableCell><StatusBadge status={inv.timelineStatus || inv.status} /></TableCell>
                       </TableRow>
                     ))
                   )}
@@ -519,7 +536,7 @@ export const CustomerPortalPage: React.FC = () => {
                         <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                           {formatPkr(p.amountPaisa)}
                         </TableCell>
-                        <TableCell>{p.targetBillingPeriod || 'Auto'}</TableCell>
+                        <TableCell sx={{ whiteSpace: 'nowrap' }}>{p.targetBillingPeriod || 'Auto'}</TableCell>
                         <TableCell>{p.paymentMethod}</TableCell>
                         <TableCell><StatusBadge status={p.verificationStatus} /></TableCell>
                         <TableCell>

@@ -52,9 +52,7 @@ const RequireRole: React.FC<{ role: UserRole; children: React.ReactNode }> = ({
   const user = useSelector((s: RootState) => s.auth.user);
   const initialized = useSelector((s: RootState) => s.auth.initialized);
   if (initialized === null) return null;
-  if (!user) {
-    return <Navigate to={role === 'SUPER_ADMIN' ? '/superadmin/login' : '/login'} replace />;
-  }
+  if (!user) return <Navigate to="/login" replace />;
   if (user.role !== role) return <Navigate to={homeRouteForRole(user.role)} replace />;
   return <>{children}</>;
 };
@@ -88,16 +86,6 @@ const AppRouter: React.FC = () => {
         <Route
           path="/login"
           element={user ? <Navigate to={homeRouteForRole(user.role)} replace /> : <LoginPage />}
-        />
-        <Route
-          path="/superadmin/login"
-          element={
-            user ? (
-              <Navigate to={homeRouteForRole(user.role)} replace />
-            ) : (
-              <LoginPage superAdminOnly />
-            )
-          }
         />
 
         {/* Super Admin Routes */}

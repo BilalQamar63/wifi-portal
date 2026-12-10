@@ -23,7 +23,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from '../../lib/navigation';
 import { useGetProviderDashboardQuery } from '../../store/api/billingApi';
 import { ProviderShell } from './ProviderShell';
 import { KpiCard } from '../../components/common/KpiCard';

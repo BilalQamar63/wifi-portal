@@ -25,7 +25,7 @@ import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 import OpenInNewOutlinedIcon from '@mui/icons-material/OpenInNewOutlined';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from '../../lib/navigation';
 import {
   useCreateCustomerMutation,
   useGenerateCustomerPortalLinkMutation,

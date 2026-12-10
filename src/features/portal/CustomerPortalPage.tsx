@@ -25,7 +25,7 @@ import PhoneOutlinedIcon from '@mui/icons-material/PhoneOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import SwapHorizOutlinedIcon from '@mui/icons-material/SwapHorizOutlined';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import { useParams } from 'react-router-dom';
+import { useParams } from 'next/navigation';
 import {
   useAuthorizePortalReceiptReplaceMutation,
   useAuthorizePortalUploadMutation,

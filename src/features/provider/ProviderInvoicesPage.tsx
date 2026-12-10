@@ -16,7 +16,7 @@ import {
   Typography,
 } from '@mui/material';
 import ReceiptOutlinedIcon from '@mui/icons-material/ReceiptOutlined';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from '../../lib/navigation';
 import {
   useGenerateInvoicesMutation,
   useGetProviderInvoicesQuery,

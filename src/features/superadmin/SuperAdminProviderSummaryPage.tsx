@@ -18,7 +18,8 @@ import {
 } from '@mui/material';
 import ArrowBackOutlinedIcon from '@mui/icons-material/ArrowBackOutlined';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'next/navigation';
+import { useNavigate } from '../../lib/navigation';
 import { useGetProviderSummaryQuery } from '../../store/api/billingApi';
 import { SuperAdminShell } from './SuperAdminShell';
 import { KpiCard } from '../../components/common/KpiCard';

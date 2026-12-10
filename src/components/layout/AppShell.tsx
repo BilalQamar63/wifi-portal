@@ -27,7 +27,8 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined';
 import LockResetOutlinedIcon from '@mui/icons-material/LockResetOutlined';
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { usePathname } from 'next/navigation';
+import { useNavigate } from '../../lib/navigation';
 import { useDispatch, useSelector } from 'react-redux';
 import type { RootState } from '../../store';
 import { clearAuth, setUser } from '../../store/slices/authSlice';
@@ -67,7 +68,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const user = useSelector((s: RootState) => s.auth.user);
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const location = useLocation();
+  const pathname = usePathname() || '';
   const [logout] = useLogoutMutation();
   const [changePassword, { isLoading: changingPw }] = useChangePasswordMutation();
   const [authorizeLogoUpload] = useAuthorizeProviderLogoUploadMutation();
@@ -168,8 +169,8 @@ export const AppShell: React.FC<AppShellProps> = ({
             item.path === '/provider' ||
             item.path === '/worker';
           const active = isRoot
-            ? location.pathname === item.path
-            : location.pathname.startsWith(item.path);
+            ? pathname === item.path
+            : pathname.startsWith(item.path);
 
           return (
             <ListItemButton

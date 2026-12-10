@@ -35,7 +35,8 @@ import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import ReceiptOutlinedIcon from '@mui/icons-material/ReceiptOutlined';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'next/navigation';
+import { useNavigate } from '../../lib/navigation';
 import {
   useGenerateCustomerPortalLinkMutation,
   useGetCustomerProfileQuery,

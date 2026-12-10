@@ -1,10 +1,8 @@
 import 'dotenv/config';
-import path from 'node:path';
-import fs from 'node:fs';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
-import { createServer as createViteServer } from 'vite';
+import next from 'next';
 import { connectToDatabase, disconnectDatabase } from './src/server/db/connect';
 import authRoutes from './src/server/routes/authRoutes';
 import superAdminRoutes from './src/server/routes/superAdminRoutes';
@@ -17,7 +15,7 @@ import { UserModel } from './src/server/db/models';
 import { hashPassword } from './src/server/security/crypto';
 import { normalizePhone, isValidNormalizedPhone } from './src/lib/utils/phone';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 
 async function ensureEnvSuperAdmin(): Promise<void> {
   const envPhone = process.env.SUPER_ADMIN_PHONE?.trim();
@@ -90,27 +88,18 @@ async function bootstrap() {
   });
 
   const isProd = process.env.NODE_ENV === 'production';
-  const distDir = path.resolve(process.cwd(), 'dist');
-
-  if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
+  const nextApp = next({ dev: !isProd, hostname: '0.0.0.0', port: PORT });
+  await nextApp.prepare();
+  const handleNextRequest = nextApp.getRequestHandler();
+  app.all('*', (req, res) => handleNextRequest(req, res));
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Server] Listening on http://0.0.0.0:${PORT}`);
+    console.log(`[Server] Listening on http://0.0.0.0:${PORT} (Next.js + Express API)`);
   });
 
   const shutdown = async () => {
     server.close();
+    await nextApp.close();
     await disconnectDatabase().catch(() => undefined);
     process.exit(0);
   };

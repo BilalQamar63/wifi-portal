@@ -21,7 +21,7 @@ import {
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import AttachFileOutlinedIcon from '@mui/icons-material/AttachFileOutlined';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'next/navigation';
 import {
   useAddPaymentAttachmentMutation,
   useAuthorizePaymentAttachmentUploadMutation,
@@ -46,7 +46,7 @@ import { formatDisplayPhone } from '../../lib/utils/phone';
 import { formatKarachiDateTime } from '../../lib/utils/timezone';
 
 export const ProviderPaymentsPage: React.FC = () => {
-  const [searchParams] = useSearchParams();
+  const searchParams = useSearchParams();
   const [status, setStatus] = useState(searchParams.get('status') || 'ALL');
   const [method, setMethod] = useState('ALL');
   const [workerId, setWorkerId] = useState('ALL');

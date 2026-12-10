@@ -11,7 +11,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useDispatch, useSelector } from 'react-redux';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from '../../lib/navigation';
 import type { RootState } from '../../store';
 import { setAuthState, setUser } from '../../store/slices/authSlice';
 import {

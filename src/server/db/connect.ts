@@ -64,6 +64,10 @@ export async function connectToDatabase(): Promise<typeof mongoose> {
     let uri = process.env.MONGODB_URI?.trim();
 
     if (!uri) {
+      if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+        throw new Error('MONGODB_URI must be configured in production');
+      }
+
       const dbDir = path.resolve(process.cwd(), '.data', 'mongodb');
       fs.mkdirSync(dbDir, { recursive: true });
       // Remove stale lock file if container restarted mid-run

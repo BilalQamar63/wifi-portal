@@ -29,11 +29,14 @@ import { formatDisplayPhone } from '../../lib/utils/phone';
 import { formatKarachiDate, formatPeriodLabel, getCurrentBillingPeriod, listRecentPeriods } from '../../lib/utils/timezone';
 
 export const SuperAdminProviderSummaryPage: React.FC = () => {
-  const { id } = useParams<{ id: string }>();
+  const id = useParams<{ id: string }>()?.id;
   const navigate = useNavigate();
   const [period, setPeriod] = useState(getCurrentBillingPeriod());
   const periods = listRecentPeriods(6);
-  const { data, isLoading } = useGetProviderSummaryQuery({ id: id!, billingPeriod: period });
+  const { data, isLoading } = useGetProviderSummaryQuery(
+    { id: id ?? '', billingPeriod: period },
+    { skip: !id }
+  );
 
   return (
     <SuperAdminShell

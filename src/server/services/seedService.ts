@@ -14,6 +14,7 @@ import {
   UserModel,
   WorkerModel,
   type ICloudinaryAssetMetadata,
+  type IPayment,
 } from '../db/models';
 import { hashPassword, sha256Hex } from '../security/crypto';
 import { computeDueDateForPeriod, listRecentPeriods } from '../../lib/utils/timezone';
@@ -185,7 +186,7 @@ export async function seedSampleBusinessData(superAdminUserId: string): Promise<
   const receiptPng = createSampleReceiptPngBuffer();
   const cloudinaryReady = isCloudinaryConfigured();
 
-  const createdP1Payments = [];
+  const createdP1Payments: IPayment[] = [];
 
   for (const spec of p1CustomersSpec) {
     const portalHash = sha256Hex(crypto.randomBytes(24).toString('base64url'));

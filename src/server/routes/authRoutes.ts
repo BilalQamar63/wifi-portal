@@ -1,5 +1,11 @@
 import { Router } from 'express';
-import { ProviderModel, SessionModel, UserModel, WorkerModel } from '../db/models';
+import {
+  ProviderModel,
+  SessionModel,
+  UserModel,
+  WorkerModel,
+  type UserRole,
+} from '../db/models';
 import {
   authenticateRequest,
   clearSessionCookie,
@@ -58,7 +64,16 @@ router.get('/status', async (req, res, next) => {
   try {
     const adminExists = Boolean(await UserModel.exists({ role: 'SUPER_ADMIN' }));
     const auth = await authenticateRequest(req);
-    let userPayload = null;
+    let userPayload: {
+      id: string;
+      name: string;
+      phone: string;
+      role: UserRole;
+      providerId: string | null;
+      providerName: string | null;
+      providerLogo: string | null;
+      workerId: string | null;
+    } | null = null;
 
     if (auth) {
       let providerName: string | null = null;

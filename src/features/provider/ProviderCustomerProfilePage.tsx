@@ -77,9 +77,9 @@ import {
 const MINIMUM_TIMELINE_START_PERIOD = '2026-12';
 
 export const ProviderCustomerProfilePage: React.FC = () => {
-  const { id } = useParams<{ id: string }>();
+  const id = useParams<{ id: string }>()?.id;
   const navigate = useNavigate();
-  const { data, isLoading } = useGetCustomerProfileQuery(id!);
+  const { data, isLoading } = useGetCustomerProfileQuery(id ?? '', { skip: !id });
   const { data: areasData } = useGetProviderAreasQuery();
   const { data: workersData } = useGetProviderWorkersQuery();
 

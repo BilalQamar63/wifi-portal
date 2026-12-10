@@ -47,7 +47,7 @@ import { formatKarachiDateTime } from '../../lib/utils/timezone';
 
 export const ProviderPaymentsPage: React.FC = () => {
   const searchParams = useSearchParams();
-  const [status, setStatus] = useState(searchParams.get('status') || 'ALL');
+  const [status, setStatus] = useState(searchParams?.get('status') || 'ALL');
   const [method, setMethod] = useState('ALL');
   const [workerId, setWorkerId] = useState('ALL');
 

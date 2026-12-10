@@ -49,7 +49,7 @@ import {
 } from '../../lib/utils/timezone';
 
 export const CustomerPortalPage: React.FC = () => {
-  const { token } = useParams<{ token: string }>();
+  const token = useParams<{ token: string }>()?.token;
   const { data, isLoading, isError } = useGetCustomerPortalQuery(token || '', {
     skip: !token,
   });

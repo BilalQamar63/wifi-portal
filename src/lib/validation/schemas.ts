@@ -138,18 +138,18 @@ export const completeUploadSchema = z.object({
 });
 
 export const customerPaymentSubmissionSchema = z.object({
-  billingPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Select a valid billing month'),
-  paymentMethod: paymentMethodsEnum,
-  amountPkr: z.coerce
-    .number()
-    .positive('Amount must be greater than zero')
-    .max(1000000, 'Amount exceeds limit'),
-  transactionReference: z
+  paymentMethod: z.enum(['JAZZCASH', 'EASYPAISA', 'BANK_TRANSFER', 'RAAST'], {
+    message: 'Please select where you made the payment',
+  }),
+  billingPeriod: z
     .string()
-    .trim()
-    .min(3, 'Transaction reference is required')
-    .max(120),
-  notes: z.string().trim().max(300).optional().default(''),
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Select a valid billing month')
+    .optional(),
+  billingPeriods: z
+    .array(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Select a valid billing month'))
+    .max(24)
+    .optional()
+    .default([]),
   uploadTicketId: z.string().trim().min(10, 'Upload authorization ticket is required'),
   publicId: z.string().trim().min(10, 'Payment screenshot upload is required'),
 });
@@ -250,7 +250,6 @@ export const generateCustomerInvoiceSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Cycle start date must be YYYY-MM-DD')
     .optional(),
-  monthsAhead: z.coerce.number().int().min(0).max(12).optional().default(0),
 });
 
 export const adjustInvoiceSchema = z.object({

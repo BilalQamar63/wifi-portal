@@ -166,6 +166,9 @@ export async function generateMonthlyInvoices(params: {
   if (!isValidBillingPeriod(billingPeriod)) {
     throw new Error('Invalid billing period format (expected YYYY-MM)');
   }
+  if (billingPeriod > getCurrentBillingPeriod()) {
+    throw new Error('Future billing periods are not available');
+  }
 
   const [yearStr, monthStr] = billingPeriod.split('-');
   const periodMonthEnd = new Date(Date.UTC(Number(yearStr), Number(monthStr), 0, 23, 59, 59, 999));
@@ -241,7 +244,6 @@ export async function generateCustomerBillingInvoices(params: {
   customerId: string;
   billingPeriod?: string;
   cycleStartDate?: string;
-  monthsAhead?: number;
   actorUserId: Types.ObjectId;
   actorRole: string;
 }): Promise<{ createdPeriods: string[]; skippedPeriods: string[] }> {
@@ -260,6 +262,9 @@ export async function generateCustomerBillingInvoices(params: {
   if (!isValidBillingPeriod(basePeriod)) {
     throw new Error('Invalid billing period format (expected YYYY-MM)');
   }
+  if (basePeriod > getCurrentBillingPeriod()) {
+    throw new Error('Future billing periods are not available');
+  }
   let selectedAnchorDay: number | undefined;
   if (params.cycleStartDate) {
     const [yearText, monthText, dayText] = params.cycleStartDate.split('-');
@@ -277,11 +282,7 @@ export async function generateCustomerBillingInvoices(params: {
     }
     selectedAnchorDay = Number(dayText);
   }
-  const ahead = Math.max(0, Math.min(12, params.monthsAhead ?? 0));
-  const targetPeriods: string[] = [];
-  for (let i = 0; i <= ahead; i++) {
-    targetPeriods.push(addMonthsToBillingPeriod(basePeriod, i));
-  }
+  const targetPeriods = [basePeriod];
 
   const createdPeriods: string[] = [];
   const skippedPeriods: string[] = [];

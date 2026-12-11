@@ -22,7 +22,7 @@ import {
 } from '../services/paymentService';
 import { issueUploadTicket, serializeReceiptMetadata } from '../services/mediaService';
 import { generateAuthorizedAssetUrl } from '../../lib/storage/delivery.service';
-import { toPaisa } from '../../lib/utils/money';
+import { getCurrentBillingPeriod } from '../../lib/utils/timezone';
 
 const router = Router();
 
@@ -267,14 +267,87 @@ router.post('/:token/payments', portalUploadRateLimit, async (req, res) => {
         .json({ error: parsed.error.issues[0]?.message || 'Invalid submission fields' });
     }
 
+    const currentPeriod = getCurrentBillingPeriod();
+    const openInvoices = await InvoiceModel.find({
+      providerId: customer.providerId,
+      customerId: customer._id,
+      status: { $ne: 'CANCELLED' },
+      billingPeriod: { $lte: currentPeriod },
+    })
+      .sort({ billingPeriod: 1 })
+      .lean();
+
+    const allocationRows = openInvoices.length
+      ? await PaymentAllocationModel.aggregate([
+          { $match: { invoiceId: { $in: openInvoices.map((invoice) => invoice._id) } } },
+          { $group: { _id: '$invoiceId', totalPaisa: { $sum: '$allocatedAmountPaisa' } } },
+        ])
+      : [];
+    const allocatedByInvoice = new Map(
+      allocationRows.map((row) => [String(row._id), row.totalPaisa || 0])
+    );
+    const selectedPeriods = (parsed.data.billingPeriods || []).length > 0
+      ? Array.from(new Set(parsed.data.billingPeriods))
+      : parsed.data.billingPeriod
+      ? [parsed.data.billingPeriod]
+      : [];
+    if (selectedPeriods.length === 0) {
+      return res.status(400).json({ error: 'Select at least one unpaid billing month' });
+    }
+
+    const selectedInvoices = selectedPeriods
+      .map((period) => openInvoices.find((invoice) => invoice.billingPeriod === period))
+      .filter((invoice): invoice is (typeof openInvoices)[number] => Boolean(invoice));
+    if (selectedInvoices.length !== selectedPeriods.length) {
+      return res.status(400).json({ error: 'One or more selected billing months are not available' });
+    }
+
+    if (!parsed.data.billingPeriods?.length) {
+      const earliestOpenInvoice = openInvoices.find(
+        (invoice) =>
+          invoice.amountDuePaisa - (allocatedByInvoice.get(String(invoice._id)) || 0) > 0
+      );
+      if (
+        !earliestOpenInvoice ||
+        earliestOpenInvoice.billingPeriod !== selectedInvoices[0].billingPeriod
+      ) {
+        return res.status(400).json({ error: 'Please submit payment for the oldest unpaid month first' });
+      }
+    }
+
+    let amountPaisa = 0;
+    for (const invoice of selectedInvoices) {
+      const remainingPaisa =
+        invoice.amountDuePaisa - (allocatedByInvoice.get(String(invoice._id)) || 0);
+      if (remainingPaisa <= 0) {
+        return res.status(400).json({ error: 'A selected billing month is already paid' });
+      }
+      const pendingPayment = await PaymentModel.findOne({
+        providerId: customer.providerId,
+        customerId: customer._id,
+        targetBillingPeriod: invoice.billingPeriod,
+        verificationStatus: 'PENDING_VERIFICATION',
+      }).lean();
+      if (pendingPayment) {
+        return res.status(400).json({ error: `Payment for ${invoice.billingPeriod} is already awaiting verification` });
+      }
+      amountPaisa += remainingPaisa;
+    }
+
+    const sortedSelectedInvoices = [...selectedInvoices].sort((a, b) =>
+      a.billingPeriod.localeCompare(b.billingPeriod)
+    );
+    const targetBillingPeriod = sortedSelectedInvoices[0].billingPeriod;
+
     const payment = await submitCustomerPortalPayment({
       customerId: customer._id,
       providerId: customer.providerId,
-      billingPeriod: parsed.data.billingPeriod,
+      billingPeriod: targetBillingPeriod,
+      selectedInvoiceIds: sortedSelectedInvoices.map((invoice) => String(invoice._id)),
       paymentMethod: parsed.data.paymentMethod,
-      amountPaisa: toPaisa(parsed.data.amountPkr),
-      transactionReference: parsed.data.transactionReference,
-      notes: parsed.data.notes,
+      amountPaisa,
+      transactionReference: '',
+      notes: '',
       uploadTicketId: parsed.data.uploadTicketId,
       publicId: parsed.data.publicId,
     });

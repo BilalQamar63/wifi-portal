@@ -83,10 +83,6 @@ router.get('/dashboard', async (req, res, next) => {
         CustomerModel.countDocuments({
           providerId,
           status: 'ACTIVE',
-          $or: [
-            { areaId: { $in: worker.assignedAreaIds } },
-            { assignedWorkerIds: workerId },
-          ],
         }),
         PaymentModel.find({
           providerId,
@@ -156,10 +152,7 @@ router.get('/customers', async (req, res, next) => {
 
     const customers = await CustomerModel.find({
       providerId,
-      $or: [
-        { areaId: { $in: worker.assignedAreaIds } },
-        { assignedWorkerIds: workerId },
-      ],
+      status: 'ACTIVE',
     })
       .populate('areaId', 'name')
       .sort({ name: 1 })
@@ -237,7 +230,7 @@ router.get('/customers/:id', async (req, res, next) => {
 
     const allowed = await canWorkerAccessCustomer(workerId, providerId, customer);
     if (!allowed) {
-      return res.status(403).json({ error: 'Customer is outside your assigned areas' });
+      return res.status(403).json({ error: 'You are not authorized to access this customer' });
     }
 
     const [area, invoices, allocations] = await Promise.all([

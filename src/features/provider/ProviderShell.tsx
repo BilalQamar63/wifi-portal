@@ -4,7 +4,6 @@ import MapOutlinedIcon from '@mui/icons-material/MapOutlined';
 import BadgeOutlinedIcon from '@mui/icons-material/BadgeOutlined';
 import PeopleOutlinedIcon from '@mui/icons-material/PeopleOutlined';
 import ReceiptOutlinedIcon from '@mui/icons-material/ReceiptOutlined';
-import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
 import AssessmentOutlinedIcon from '@mui/icons-material/AssessmentOutlined';
 import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined';
@@ -16,7 +15,6 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Workers', path: '/provider/workers', icon: <BadgeOutlinedIcon /> },
   { label: 'Customers', path: '/provider/customers', icon: <PeopleOutlinedIcon /> },
   // { label: 'Monthly Bills', path: '/provider/invoices', icon: <ReceiptOutlinedIcon /> },
-  { label: 'Payments', path: '/provider/payments', icon: <VerifiedOutlinedIcon /> },
   { label: 'Cash Handovers', path: '/provider/handovers', icon: <PaymentsOutlinedIcon /> },
   { label: 'Reports', path: '/provider/reports', icon: <AssessmentOutlinedIcon /> },
   { label: 'Settlements', path: '/provider/settlements', icon: <AccountBalanceOutlinedIcon /> },

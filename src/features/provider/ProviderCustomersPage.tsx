@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Alert,
   Box,
@@ -24,31 +24,24 @@ import {
 import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
-import OpenInNewOutlinedIcon from '@mui/icons-material/OpenInNewOutlined';
 import { useNavigate } from '../../lib/navigation';
 import {
   useCreateCustomerMutation,
   useGenerateCustomerPortalLinkMutation,
   useGetProviderAreasQuery,
   useGetProviderCustomersQuery,
-  useGetProviderWorkersQuery,
 } from '../../store/api/billingApi';
 import { ProviderShell } from './ProviderShell';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { EmptyState } from '../../components/common/EmptyState';
 import { formatPkr } from '../../lib/utils/money';
-import { formatDisplayPhone } from '../../lib/utils/phone';
-import {
-  computeCustomerCycleDates,
-  formatBillingDateRange,
-  formatKarachiDate,
-} from '../../lib/utils/timezone';
+import { formatDisplayPhone, formatPhoneInput } from '../../lib/utils/phone';
+import { formatKarachiDate } from '../../lib/utils/timezone';
 
 export const ProviderCustomersPage: React.FC = () => {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [areaId, setAreaId] = useState('ALL');
-  const [workerId, setWorkerId] = useState('ALL');
   const [billStatus, setBillStatus] = useState('ALL');
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(0);
@@ -64,11 +57,7 @@ export const ProviderCustomersPage: React.FC = () => {
   const [packageSpeed, setPackageSpeed] = useState('20 Mbps Fiber');
   const [monthlyPricePkr, setMonthlyPricePkr] = useState('2000');
   const [billingStartDate, setBillingStartDate] = useState(todayIso);
-  const [billingCycleAnchorDay, setBillingCycleAnchorDay] = useState(
-    String(Number(todayIso.slice(8, 10)) || 1)
-  );
   const [dueDay, setDueDay] = useState('15');
-  const [assignedWorkerId, setAssignedWorkerId] = useState('');
   const [formErr, setFormErr] = useState('');
 
   const [portalLinkUrl, setPortalLinkUrl] = useState<string | null>(null);
@@ -77,39 +66,18 @@ export const ProviderCustomersPage: React.FC = () => {
   const { data, isLoading } = useGetProviderCustomersQuery({
     search,
     areaId,
-    workerId,
+    workerId: 'ALL',
     billStatus,
     status,
     page: page + 1,
     limit: 20,
   });
   const { data: areasData } = useGetProviderAreasQuery();
-  const { data: workersData } = useGetProviderWorkersQuery();
   const [createCustomer, { isLoading: creating }] = useCreateCustomerMutation();
   const [generateLink] = useGenerateCustomerPortalLinkMutation();
 
-  const cyclePreview = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(billingStartDate)) return null;
-    try {
-      return computeCustomerCycleDates({
-        billingPeriod: billingStartDate.slice(0, 7),
-        anchorDay: Number(billingCycleAnchorDay) || 1,
-        billingStartDate,
-        dueDay: Number(dueDay) || 15,
-      });
-    } catch {
-      return null;
-    }
-  }, [billingStartDate, billingCycleAnchorDay, dueDay]);
-
   const handleStartDateChange = (nextDate: string) => {
     setBillingStartDate(nextDate);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
-      const dayNum = Number(nextDate.slice(8, 10));
-      if (dayNum >= 1 && dayNum <= 31) {
-        setBillingCycleAnchorDay(String(dayNum));
-      }
-    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -126,9 +94,9 @@ export const ProviderCustomersPage: React.FC = () => {
         packageSpeed: serviceType === 'CABLE' ? 'Cable TV' : packageSpeed,
         monthlyPricePkr: Number(monthlyPricePkr),
         billingStartDate,
-        billingCycleAnchorDay: Number(billingCycleAnchorDay),
+        billingCycleAnchorDay: Number(billingStartDate.slice(8, 10)) || 1,
         dueDay: Number(dueDay),
-        assignedWorkerIds: assignedWorkerId ? [assignedWorkerId] : [],
+        assignedWorkerIds: [],
         status: 'ACTIVE',
       }).unwrap();
 
@@ -137,7 +105,6 @@ export const ProviderCustomersPage: React.FC = () => {
       setPhone('');
       setAlternatePhone('');
       setAddress('');
-      setAssignedWorkerId('');
       if (res.portalToken) {
         setPortalLinkUrl(`${window.location.origin}/pay/${res.portalToken}`);
         setCopied(false);
@@ -160,7 +127,6 @@ export const ProviderCustomersPage: React.FC = () => {
   };
 
   const areas = areasData?.areas || [];
-  const workers = workersData?.workers || [];
 
   return (
     <ProviderShell title="Customers" breadcrumbs={['Provider', 'Customers']}>
@@ -200,24 +166,6 @@ export const ProviderCustomersPage: React.FC = () => {
             {areas.map((a: any) => (
               <MenuItem key={a.id} value={a.id}>
                 {a.name}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="Worker"
-            value={workerId}
-            onChange={(e) => {
-              setWorkerId(e.target.value);
-              setPage(0);
-            }}
-            sx={{ minWidth: 150 }}
-          >
-            <MenuItem value="ALL">All Workers</MenuItem>
-            {workers.map((w: any) => (
-              <MenuItem key={w.id} value={w.id}>
-                {w.name}
               </MenuItem>
             ))}
           </TextField>
@@ -289,12 +237,10 @@ export const ProviderCustomersPage: React.FC = () => {
                       <TableCell>Customer</TableCell>
                       <TableCell>Area</TableCell>
                       <TableCell>Package</TableCell>
-                      <TableCell>Cycle</TableCell>
                       <TableCell align="right">Monthly</TableCell>
                       <TableCell align="right">Outstanding</TableCell>
                       <TableCell>Last Payment</TableCell>
                       <TableCell>Current Bill</TableCell>
-                      <TableCell>Worker</TableCell>
                       <TableCell>Status</TableCell>
                       <TableCell align="right">Actions</TableCell>
                     </TableRow>
@@ -316,9 +262,6 @@ export const ProviderCustomersPage: React.FC = () => {
                         </TableCell>
                         <TableCell>{c.areaName}</TableCell>
                         <TableCell>{c.packageSpeed}</TableCell>
-                        <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                          Day {c.billingCycleAnchorDay || 1}
-                        </TableCell>
                         <TableCell align="right" className="tabular-nums">
                           {formatPkr(c.monthlyPricePaisa)}
                         </TableCell>
@@ -338,7 +281,6 @@ export const ProviderCustomersPage: React.FC = () => {
                         <TableCell>
                           <StatusBadge status={c.currentMonthBillStatus} />
                         </TableCell>
-                        <TableCell>{c.assignedWorkerName}</TableCell>
                         <TableCell>
                           <StatusBadge status={c.status} />
                         </TableCell>
@@ -401,7 +343,8 @@ export const ProviderCustomersPage: React.FC = () => {
                 label="Primary Phone"
                 placeholder="0333-1234567"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+                slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
                 required
                 fullWidth
               />
@@ -409,7 +352,8 @@ export const ProviderCustomersPage: React.FC = () => {
                 label="Alternate Phone (optional)"
                 placeholder="0300-1234567"
                 value={alternatePhone}
-                onChange={(e) => setAlternatePhone(e.target.value)}
+                onChange={(e) => setAlternatePhone(formatPhoneInput(e.target.value))}
+                slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
                 fullWidth
               />
             </Box>
@@ -486,22 +430,13 @@ export const ProviderCustomersPage: React.FC = () => {
             <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#0F172A' }}>
               03. Billing Cycle Configuration
             </Typography>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(4, 1fr)' }, gap: 2 }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' }, gap: 2 }}>
               <TextField
                 label="Billing Start Date"
                 type="date"
                 value={billingStartDate}
                 onChange={(e) => handleStartDateChange(e.target.value)}
                 slotProps={{ inputLabel: { shrink: true } }}
-                required
-                fullWidth
-              />
-              <TextField
-                label="Cycle Anchor Day (1–31)"
-                type="number"
-                slotProps={{ htmlInput: { min: 1, max: 31 } }}
-                value={billingCycleAnchorDay}
-                onChange={(e) => setBillingCycleAnchorDay(e.target.value)}
                 required
                 fullWidth
               />
@@ -514,45 +449,8 @@ export const ProviderCustomersPage: React.FC = () => {
                 required
                 fullWidth
               />
-              <TextField
-                select
-                label="Assigned Worker"
-                value={assignedWorkerId}
-                onChange={(e) => setAssignedWorkerId(e.target.value)}
-                fullWidth
-              >
-                <MenuItem value="">Area Default</MenuItem>
-                {workers.map((w: any) => (
-                  <MenuItem key={w.id} value={w.id}>
-                    {w.name}
-                  </MenuItem>
-                ))}
-              </TextField>
             </Box>
 
-            {/* 4. Live Configuration Summary */}
-            <Box
-              sx={{
-                p: 1.75,
-                borderRadius: '8px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#F8FAFC',
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: '#0F172A', display: 'block', mb: 0.5 }}>
-                04. Configuration Summary
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                {name || 'Subscriber'} · {serviceType !== 'CABLE' ? `${packageSpeed} · ` : ''}
-                {formatPkr(Math.round((Number(monthlyPricePkr) || 0) * 100))}/mo ·
-                Cycle Anchor Day <strong>{billingCycleAnchorDay}</strong>
-                {cyclePreview && (
-                  <>
-                    {' '}· Initial Cycle: <strong>{formatBillingDateRange(cyclePreview.periodStartDate, cyclePreview.periodEndDate, { includeYear: 'always' })}</strong> · Due <strong>{formatKarachiDate(cyclePreview.dueDate)}</strong>
-                  </>
-                )}
-              </Typography>
-            </Box>
           </DialogContent>
           <DialogActions sx={{ px: 3, pb: 2 }}>
             <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
@@ -565,7 +463,7 @@ export const ProviderCustomersPage: React.FC = () => {
 
       {/* Private Portal Link Modal */}
       <Dialog open={Boolean(portalLinkUrl)} onClose={() => setPortalLinkUrl(null)} maxWidth="sm" fullWidth>
-        <DialogTitle>Private Customer Payment Link</DialogTitle>
+        <DialogTitle>Customer Payment Link</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
           <Alert severity="info">
             Share this private URL with the customer. Only a cryptographic hash is stored in the database—regenerating replaces any previous link.
@@ -584,19 +482,6 @@ export const ProviderCustomersPage: React.FC = () => {
             >
               {copied ? 'Copied!' : 'Copy Payment Link'}
             </Button>
-            {portalLinkUrl && (
-              <Button
-                variant="outlined"
-                startIcon={<OpenInNewOutlinedIcon />}
-                onClick={() => {
-                  const path = new URL(portalLinkUrl).pathname;
-                  setPortalLinkUrl(null);
-                  navigate(path);
-                }}
-              >
-                Open Portal Preview
-              </Button>
-            )}
           </Box>
         </DialogContent>
         <DialogActions>

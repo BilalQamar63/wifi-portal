@@ -829,7 +829,6 @@ test('yearly billing tracker: custom 25th-to-25th cycles, 31st clamping, multi-m
     providerId: prov._id,
     customerId: String(cust25._id),
     billingPeriod: '2026-12',
-    monthsAhead: 1,
     actorUserId: provUser._id,
     actorRole: 'PROVIDER_ADMIN',
   });
@@ -839,7 +838,6 @@ test('yearly billing tracker: custom 25th-to-25th cycles, 31st clamping, multi-m
     providerId: prov._id,
     customerId: String(cust31._id),
     billingPeriod: '2027-01',
-    monthsAhead: 1,
     actorUserId: provUser._id,
     actorRole: 'PROVIDER_ADMIN',
   });

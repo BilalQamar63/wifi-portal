@@ -502,6 +502,7 @@ export async function getCustomerFullFinancialProfile(
         (p?.collectedByWorkerId as unknown as { name?: string } | null)?.name || null,
       verifiedByName: (p?.verifiedByUserId as unknown as { name?: string } | null)?.name || null,
       verifiedAt: p?.verifiedAt || null,
+      verificationStatus: p?.verificationStatus || 'PENDING_VERIFICATION',
       hasReceipt: Boolean(p?.receiptAsset?.publicId),
       notes: p?.notes || '',
       createdAt: a.createdAt,

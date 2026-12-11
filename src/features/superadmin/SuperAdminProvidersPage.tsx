@@ -32,7 +32,7 @@ import { SuperAdminShell } from './SuperAdminShell';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { EmptyState } from '../../components/common/EmptyState';
 import { formatPkr } from '../../lib/utils/money';
-import { formatDisplayPhone } from '../../lib/utils/phone';
+import { formatDisplayPhone, formatPhoneInput } from '../../lib/utils/phone';
 import { formatKarachiDate } from '../../lib/utils/timezone';
 
 export const SuperAdminProvidersPage: React.FC = () => {
@@ -215,7 +215,8 @@ export const SuperAdminProvidersPage: React.FC = () => {
               label="Admin Phone Number"
               placeholder="0300-1234567"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+              slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
               required
               fullWidth
             />

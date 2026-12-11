@@ -40,7 +40,7 @@ import { ProviderShell } from './ProviderShell';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { EmptyState } from '../../components/common/EmptyState';
 import { formatPkr } from '../../lib/utils/money';
-import { formatDisplayPhone } from '../../lib/utils/phone';
+import { formatDisplayPhone, formatPhoneInput } from '../../lib/utils/phone';
 import { formatKarachiDateTime } from '../../lib/utils/timezone';
 
 export const ProviderWorkersPage: React.FC = () => {
@@ -217,7 +217,8 @@ export const ProviderWorkersPage: React.FC = () => {
               label="Phone Number"
               placeholder="0321-1110001"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+              slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
               required
               fullWidth
             />

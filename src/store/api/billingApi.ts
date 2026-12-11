@@ -219,7 +219,7 @@ export const billingApi = baseApi.injectEndpoints({
     }),
     generateCustomerInvoice: builder.mutation<
       any,
-      { customerId: string; billingPeriod?: string; cycleStartDate?: string; monthsAhead?: number }
+      { customerId: string; billingPeriod?: string; cycleStartDate?: string }
     >({
       query: ({ customerId, ...body }) => ({
         url: `/provider/customers/${customerId}/invoices/generate`,
@@ -441,11 +441,9 @@ export const billingApi = baseApi.injectEndpoints({
       any,
       {
         token: string;
-        billingPeriod: string;
-        paymentMethod: string;
-        amountPkr: number;
-        transactionReference: string;
-        notes?: string;
+        billingPeriod?: string;
+        billingPeriods?: string[];
+        paymentMethod: 'JAZZCASH' | 'EASYPAISA' | 'BANK_TRANSFER' | 'RAAST';
         uploadTicketId: string;
         publicId: string;
       }

@@ -5,12 +5,15 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
   Grid,
-  MenuItem,
+  FormControlLabel,
+  Radio,
+  RadioGroup,
   Skeleton,
   Table,
   TableBody,
@@ -18,7 +21,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from '@mui/material';
 import PhoneOutlinedIcon from '@mui/icons-material/PhoneOutlined';
@@ -43,9 +45,7 @@ import { formatPkr } from '../../lib/utils/money';
 import { formatDisplayPhone } from '../../lib/utils/phone';
 import {
   formatBillingDateRange,
-  formatKarachiDateTime,
   formatPeriodLabel,
-  getCurrentBillingPeriod,
 } from '../../lib/utils/timezone';
 
 export const CustomerPortalPage: React.FC = () => {
@@ -61,11 +61,11 @@ export const CustomerPortalPage: React.FC = () => {
   const [removeReceipt, { isLoading: removingReceipt }] = useRemovePortalReceiptMutation();
 
   const [submitOpen, setSubmitOpen] = useState(false);
-  const [billingPeriod, setBillingPeriod] = useState(getCurrentBillingPeriod());
-  const [paymentMethod, setPaymentMethod] = useState('JAZZCASH');
-  const [amountPkr, setAmountPkr] = useState('');
-  const [transactionReference, setTransactionReference] = useState('');
-  const [notes, setNotes] = useState('');
+  const [submitBillingPeriod, setSubmitBillingPeriod] = useState('');
+  const [submitBillingPeriods, setSubmitBillingPeriods] = useState<string[]>([]);
+  const [paymentMethod, setPaymentMethod] = useState<
+    '' | 'JAZZCASH' | 'EASYPAISA' | 'BANK_TRANSFER' | 'RAAST'
+  >('');
   const [uploadedAsset, setUploadedAsset] = useState<{
     uploadTicketId: string;
     publicId: string;
@@ -77,18 +77,10 @@ export const CustomerPortalPage: React.FC = () => {
   const [replacePaymentId, setReplacePaymentId] = useState<string | null>(null);
   const [replaceErr, setReplaceErr] = useState('');
 
-  const openSubmitModal = () => {
-    const unpaidInv = (data?.invoices || []).find((i: any) => i.remainingPaisa > 0);
-    setBillingPeriod(unpaidInv?.billingPeriod || getCurrentBillingPeriod());
-    setAmountPkr(
-      String(
-        unpaidInv
-          ? unpaidInv.remainingPaisa / 100
-          : (data?.customer?.monthlyPricePaisa || 0) / 100
-      )
-    );
-    setTransactionReference('');
-    setNotes('');
+  const openSubmitModal = (billingPeriod?: string) => {
+    setSubmitBillingPeriod(billingPeriod || '');
+    setSubmitBillingPeriods(billingPeriod ? [billingPeriod] : []);
+    setPaymentMethod('');
     setUploadedAsset(null);
     setSubmitErr('');
     setSubmitOpen(true);
@@ -103,15 +95,21 @@ export const CustomerPortalPage: React.FC = () => {
       setSubmitErr('Please upload your payment receipt screenshot first.');
       return;
     }
+    if (!paymentMethod) {
+      setSubmitErr('Please select where you made the payment.');
+      return;
+    }
+    if (!submitBillingPeriod && submitBillingPeriods.length === 0) {
+      setSubmitErr('Select at least one unpaid billing month.');
+      return;
+    }
 
     try {
       await submitPayment({
         token,
-        billingPeriod,
+        billingPeriod: submitBillingPeriod || undefined,
+        billingPeriods: submitBillingPeriod ? undefined : submitBillingPeriods,
         paymentMethod,
-        amountPkr: Number(amountPkr),
-        transactionReference,
-        notes,
         uploadTicketId: uploadedAsset.uploadTicketId,
         publicId: uploadedAsset.publicId,
       }).unwrap();
@@ -171,6 +169,14 @@ export const CustomerPortalPage: React.FC = () => {
   const pendingSubmissions = (data.payments || []).filter(
     (p: any) => p.verificationStatus === 'PENDING_VERIFICATION'
   );
+  const pendingPeriods = new Set(
+    pendingSubmissions
+      .map((p: any) => p.targetBillingPeriod)
+      .filter((period: string | null): period is string => Boolean(period))
+  );
+  const earliestOpenPeriod = (data.invoices || [])
+    .filter((inv: any) => inv.remainingPaisa > 0)
+    .sort((a: any, b: any) => a.billingPeriod.localeCompare(b.billingPeriod))[0]?.billingPeriod;
 
   return (
     <Box sx={{ minHeight: '100vh', backgroundColor: '#F8FAFC', pb: 6 }}>
@@ -218,9 +224,6 @@ export const CustomerPortalPage: React.FC = () => {
                 Support: {formatDisplayPhone(data.provider.supportPhone)}
               </Typography>
             </Box>
-            <Button variant="contained" onClick={openSubmitModal}>
-              Submit Payment
-            </Button>
           </Box>
         </Box>
       </Box>
@@ -263,7 +266,7 @@ export const CustomerPortalPage: React.FC = () => {
           <Card sx={{ mb: 3, borderColor: '#BFDBFE', backgroundColor: '#EFF6FF' }}>
             <CardContent sx={{ p: 2.25 }}>
               <Typography variant="subtitle2" color="#1D4ED8" sx={{ fontWeight: 700, mb: 1 }}>
-                Submissions Awaiting Provider Verification ({pendingSubmissions.length})
+                Submitted Payment — Verification Pending ({pendingSubmissions.length})
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
                 Pending screenshot uploads are not deducted from your outstanding dues until approved by {data.provider.name}.
@@ -318,6 +321,7 @@ export const CustomerPortalPage: React.FC = () => {
                         Remove
                       </Button>
                     )}
+                    <StatusBadge status="SUBMITTED" />
                     <StatusBadge status="PENDING_VERIFICATION" />
                   </Box>
                 </Box>
@@ -335,11 +339,23 @@ export const CustomerPortalPage: React.FC = () => {
               </Typography>
               <Button
                 size="small"
-                variant="outlined"
-                onClick={openSubmitModal}
-                sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
+                variant="contained"
+                disabled={
+                  !(data.invoices || []).some(
+                    (inv: any) =>
+                      inv.remainingPaisa > 0 && !pendingPeriods.has(inv.billingPeriod)
+                  )
+                }
+                onClick={() => {
+                  setSubmitBillingPeriod('');
+                  setSubmitBillingPeriods([]);
+                  setPaymentMethod('');
+                  setUploadedAsset(null);
+                  setSubmitErr('');
+                  setSubmitOpen(true);
+                }}
               >
-                Submit Payment
+                Pay for Multiple Months
               </Button>
             </Box>
 
@@ -383,6 +399,24 @@ export const CustomerPortalPage: React.FC = () => {
                           {formatPkr(inv.amountDuePaisa)}
                         </Typography>
                       </Box>
+                      {inv.remainingPaisa > 0 && (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          sx={{ mt: 1.25 }}
+                          onClick={() => openSubmitModal(inv.billingPeriod)}
+                          disabled={
+                            inv.billingPeriod !== earliestOpenPeriod ||
+                            pendingPeriods.has(inv.billingPeriod)
+                          }
+                        >
+                          {pendingPeriods.has(inv.billingPeriod)
+                            ? 'Verification Pending'
+                            : inv.billingPeriod === earliestOpenPeriod
+                            ? 'Submit Payment'
+                            : 'Previous Month Due'}
+                        </Button>
+                      )}
                       <Box>
                         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                           Paid
@@ -415,12 +449,13 @@ export const CustomerPortalPage: React.FC = () => {
                     <TableCell align="right">Paid</TableCell>
                     <TableCell align="right">Remaining</TableCell>
                     <TableCell>Status</TableCell>
+                    <TableCell align="right">Action</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {(data.invoices || []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={5} align="center">
+                      <TableCell colSpan={6} align="center">
                         No monthly invoices issued yet.
                       </TableCell>
                     </TableRow>
@@ -448,112 +483,24 @@ export const CustomerPortalPage: React.FC = () => {
                           {formatPkr(inv.remainingPaisa)}
                         </TableCell>
                         <TableCell><StatusBadge status={inv.timelineStatus || inv.status} /></TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          </CardContent>
-        </Card>
-
-        {/* Payment History */}
-        <Card sx={{ mb: 3 }}>
-          <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
-              Payment Submission & Verification History
-            </Typography>
-
-            {/* Mobile stacked payment history */}
-            <Box sx={{ display: { xs: 'flex', sm: 'none' }, flexDirection: 'column', gap: 1.5 }}>
-              {(data.payments || []).length === 0 ? (
-                <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>
-                  No payment submissions yet.
-                </Typography>
-              ) : (
-                data.payments.map((p: any) => (
-                  <Box
-                    key={p.id}
-                    sx={{
-                      p: 1.5,
-                      borderRadius: 1.5,
-                      border: '1px solid #E2E8F0',
-                      backgroundColor: '#F8FAFC',
-                    }}
-                  >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75 }}>
-                      <Typography variant="body2" className="tabular-nums" sx={{ fontWeight: 700, color: '#0F172A' }}>
-                        {formatPkr(p.amountPaisa)}
-                      </Typography>
-                      <StatusBadge status={p.verificationStatus} />
-                    </Box>
-                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.25 }}>
-                      {p.targetBillingPeriod || 'Auto'} · {p.paymentMethod} · {formatKarachiDateTime(p.createdAt)}
-                    </Typography>
-                    <Typography variant="caption" color="text.primary" sx={{ display: 'block', mb: p.hasReceipt ? 1 : 0 }}>
-                      {p.rejectionReason || p.notes || (p.verifiedAt ? 'Verified' : 'Awaiting review')}
-                    </Typography>
-                    {p.hasReceipt && (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        startIcon={<ReceiptLongOutlinedIcon fontSize="small" />}
-                        onClick={() => setViewPaymentId(p.id)}
-                      >
-                        View Receipt
-                      </Button>
-                    )}
-                  </Box>
-                ))
-              )}
-            </Box>
-
-            {/* Desktop / Tablet payment history table */}
-            <TableContainer sx={{ display: { xs: 'none', sm: 'block' } }}>
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Date</TableCell>
-                    <TableCell align="right">Amount</TableCell>
-                    <TableCell>Month</TableCell>
-                    <TableCell>Method</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell>Receipt</TableCell>
-                    <TableCell>Verification Note</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {(data.payments || []).length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={7} align="center">
-                        No payment submissions yet.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    data.payments.map((p: any) => (
-                      <TableRow key={p.id}>
-                        <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatKarachiDateTime(p.createdAt)}</TableCell>
-                        <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
-                          {formatPkr(p.amountPaisa)}
-                        </TableCell>
-                        <TableCell sx={{ whiteSpace: 'nowrap' }}>{p.targetBillingPeriod || 'Auto'}</TableCell>
-                        <TableCell>{p.paymentMethod}</TableCell>
-                        <TableCell><StatusBadge status={p.verificationStatus} /></TableCell>
-                        <TableCell>
-                          {p.hasReceipt ? (
+                        <TableCell align="right">
+                          {inv.remainingPaisa > 0 && (
                             <Button
                               size="small"
-                              startIcon={<ReceiptLongOutlinedIcon fontSize="small" />}
-                              onClick={() => setViewPaymentId(p.id)}
+                              variant="outlined"
+                              onClick={() => openSubmitModal(inv.billingPeriod)}
+                              disabled={
+                                inv.billingPeriod !== earliestOpenPeriod ||
+                                pendingPeriods.has(inv.billingPeriod)
+                              }
                             >
-                              View
+                              {pendingPeriods.has(inv.billingPeriod)
+                                ? 'Pending'
+                                : inv.billingPeriod === earliestOpenPeriod
+                                ? 'Submit'
+                                : 'Previous Due'}
                             </Button>
-                          ) : (
-                            '—'
                           )}
-                        </TableCell>
-                        <TableCell>
-                          {p.rejectionReason || p.notes || (p.verifiedAt ? 'Verified' : 'Awaiting review')}
                         </TableCell>
                       </TableRow>
                     ))
@@ -564,91 +511,71 @@ export const CustomerPortalPage: React.FC = () => {
           </CardContent>
         </Card>
 
-        {/* Notifications */}
-        {(data.notifications || []).length > 0 && (
-          <Card>
-            <CardContent sx={{ p: 2.5 }}>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1.5 }}>
-                Account Updates
-              </Typography>
-              {data.notifications.map((n: any) => (
-                <Box key={n.id} sx={{ py: 1, borderBottom: '1px solid #F1F5F9', '&:last-child': { borderBottom: 0 } }}>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>{n.title}</Typography>
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                    {n.message}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.7rem' }}>
-                    {formatKarachiDateTime(n.createdAt)}
-                  </Typography>
-                </Box>
-              ))}
-            </CardContent>
-          </Card>
-        )}
       </Box>
 
       {/* Submit Payment Modal */}
       <Dialog open={submitOpen} onClose={() => setSubmitOpen(false)} maxWidth="xs" fullWidth>
         <form onSubmit={handleSubmit}>
-          <DialogTitle>Submit Payment Screenshot</DialogTitle>
+          <DialogTitle>
+            Submit Payment Screenshot
+            {submitBillingPeriod
+              ? ` — ${formatPeriodLabel(submitBillingPeriod)}`
+              : submitBillingPeriods.length > 0
+              ? ` — ${submitBillingPeriods.length} Month${submitBillingPeriods.length > 1 ? 's' : ''}`
+              : ' — Select Months'}
+          </DialogTitle>
           <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
             {submitErr && <Alert severity="error">{submitErr}</Alert>}
-            <TextField
-              select
-              label="Select Billing Month"
-              value={billingPeriod}
-              onChange={(e) => setBillingPeriod(e.target.value)}
-              required
-              fullWidth
-            >
-              {(data.invoices || []).map((inv: any) => (
-                <MenuItem key={inv.id} value={inv.billingPeriod}>
-                  {formatPeriodLabel(inv.billingPeriod)} (Remaining: {formatPkr(inv.remainingPaisa)})
-                </MenuItem>
-              ))}
-              {!(data.invoices || []).some((i: any) => i.billingPeriod === getCurrentBillingPeriod()) && (
-                <MenuItem value={getCurrentBillingPeriod()}>
-                  {formatPeriodLabel(getCurrentBillingPeriod())}
-                </MenuItem>
-              )}
-            </TextField>
-
-            <TextField
-              select
-              label="Payment Method"
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value)}
-              required
-              fullWidth
-            >
-              <MenuItem value="JAZZCASH">JazzCash</MenuItem>
-              <MenuItem value="EASYPAISA">Easypaisa</MenuItem>
-              <MenuItem value="BANK_TRANSFER">Bank Transfer</MenuItem>
-              <MenuItem value="RAAST">Raast</MenuItem>
-              <MenuItem value="OTHER">Other</MenuItem>
-            </TextField>
-
-            <TextField
-              label="Amount Paid (PKR)"
-              type="number"
-              value={amountPkr}
-              onChange={(e) => setAmountPkr(e.target.value)}
-              required
-              fullWidth
-            />
-
-            <TextField
-              label="Transaction / TID Reference"
-              placeholder="e.g., TID-99482011"
-              value={transactionReference}
-              onChange={(e) => setTransactionReference(e.target.value)}
-              required
-              fullWidth
-            />
-
+            {!submitBillingPeriod && (
+              <Box
+                sx={{
+                  p: 1.5,
+                  borderRadius: 1.5,
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: '#F8FAFC',
+                }}
+              >
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+                  Select Unpaid Months
+                </Typography>
+                {(data.invoices || [])
+                  .filter((inv: any) => inv.remainingPaisa > 0)
+                  .filter((inv: any) => !pendingPeriods.has(inv.billingPeriod))
+                  .sort((a: any, b: any) => a.billingPeriod.localeCompare(b.billingPeriod))
+                  .map((inv: any) => (
+                    <FormControlLabel
+                      key={inv.id}
+                      sx={{ display: 'flex', m: 0, py: 0.25 }}
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={submitBillingPeriods.includes(inv.billingPeriod)}
+                          onChange={(e) => {
+                            setSubmitBillingPeriods((current) =>
+                              e.target.checked
+                                ? [...current, inv.billingPeriod]
+                                : current.filter((period) => period !== inv.billingPeriod)
+                            );
+                          }}
+                        />
+                      }
+                      label={
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', gap: 2 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            {formatPeriodLabel(inv.billingPeriod)}
+                          </Typography>
+                          <Typography variant="body2" className="tabular-nums" sx={{ fontWeight: 700 }}>
+                            {formatPkr(inv.remainingPaisa)}
+                          </Typography>
+                        </Box>
+                      }
+                    />
+                  ))}
+              </Box>
+            )}
             <CloudinaryImageUpload
               label="Payment Receipt Screenshot"
-              helperText="Upload JazzCash, Easypaisa, Bank, or Raast screenshot (JPG/PNG/WebP, max 5 MB)"
+              helperText="Upload your payment screenshot (JPG/PNG/WebP, max 5 MB)"
               onRequestUploadAuth={(meta) =>
                 authorizeUpload({ token: token || '', ...meta }).unwrap()
               }
@@ -660,17 +587,45 @@ export const CustomerPortalPage: React.FC = () => {
               }
               onRemove={() => setUploadedAsset(null)}
             />
+            <Box
+              sx={{
+                p: 1.5,
+                borderRadius: 1.5,
+                border: '1px solid #E2E8F0',
+                backgroundColor: '#F8FAFC',
+              }}
+            >
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.75 }}>
+                Where did you pay?
+              </Typography>
+              <RadioGroup
+                value={paymentMethod}
+                onChange={(e) =>
+                  setPaymentMethod(
+                    e.target.value as 'JAZZCASH' | 'EASYPAISA' | 'BANK_TRANSFER' | 'RAAST'
+                  )
+                }
+              >
+                <FormControlLabel value="JAZZCASH" control={<Radio size="small" />} label="JazzCash" />
+                <FormControlLabel value="EASYPAISA" control={<Radio size="small" />} label="Easypaisa" />
+                <FormControlLabel value="BANK_TRANSFER" control={<Radio size="small" />} label="Bank Account" />
+                <FormControlLabel value="RAAST" control={<Radio size="small" />} label="Raast ID" />
+              </RadioGroup>
+            </Box>
 
-            <TextField
-              label="Optional Note"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              fullWidth
-            />
           </DialogContent>
           <DialogActions sx={{ px: 3, pb: 2 }}>
             <Button onClick={() => setSubmitOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={submitting || !uploadedAsset}>
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={
+                submitting ||
+                !uploadedAsset ||
+                !paymentMethod ||
+                (!submitBillingPeriod && submitBillingPeriods.length === 0)
+              }
+            >
               {submitting ? 'Submitting...' : 'Submit Payment'}
             </Button>
           </DialogActions>

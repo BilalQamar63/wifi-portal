@@ -16,7 +16,7 @@ import {
 import type { TimelineInvoice } from './YearlyBillingTimeline';
 import { planPaymentAllocation } from '../../../lib/billing/allocations';
 import { formatPkr } from '../../../lib/utils/money';
-import { formatBillingDateRange, formatPeriodLabel } from '../../../lib/utils/timezone';
+import { formatBillingDateRange, formatPeriodLabel, getCurrentBillingPeriod } from '../../../lib/utils/timezone';
 import { useRecordProviderCustomerPaymentMutation } from '../../../store/api/billingApi';
 
 interface RecordCustomerPaymentDialogProps {
@@ -43,7 +43,7 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
   const openInvoices = useMemo(
     () =>
       invoices
-        .filter((inv) => inv.status !== 'CANCELLED' && inv.remainingPaisa > 0)
+        .filter((inv) => inv.status !== 'CANCELLED' && inv.remainingPaisa > 0 && inv.billingPeriod <= getCurrentBillingPeriod())
         .sort((a, b) => a.billingPeriod.localeCompare(b.billingPeriod)),
     [invoices]
   );
@@ -51,7 +51,6 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
   const [amountPkr, setAmountPkr] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('CASH');
   const [collectedByWorkerId, setCollectedByWorkerId] = useState('');
-  const [transactionReference, setTransactionReference] = useState('');
   const [notes, setNotes] = useState('');
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [autoAllocate, setAutoAllocate] = useState(true);
@@ -63,7 +62,6 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
     setErr('');
     setPaymentMethod('CASH');
     setCollectedByWorkerId('');
-    setTransactionReference('');
     setNotes('');
     setIdempotencyKey(`prov-pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
@@ -126,7 +124,7 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
         paymentMethod,
         collectedByWorkerId: collectedByWorkerId || null,
         selectedInvoiceIds: !autoAllocate && selectedInvoiceIds.length > 0 ? selectedInvoiceIds : undefined,
-        transactionReference,
+        transactionReference: '',
         notes,
         idempotencyKey,
       }).unwrap();
@@ -139,7 +137,7 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <form onSubmit={handleSubmit}>
-        <DialogTitle>Record Verified Payment — {customerName}</DialogTitle>
+        <DialogTitle>Add Payment — {customerName}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
           {err && <Alert severity="error">{err}</Alert>}
 
@@ -170,7 +168,7 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
             </TextField>
           </Box>
 
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr', gap: 2 }}>
             <TextField
               select
               label="Collected By Worker (optional)"
@@ -185,16 +183,9 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
                 </MenuItem>
               ))}
             </TextField>
-            <TextField
-              label="Receipt / TID Reference"
-              placeholder="Optional"
-              value={transactionReference}
-              onChange={(e) => setTransactionReference(e.target.value)}
-              fullWidth
-            />
           </Box>
 
-          {/* Invoice Selection for Multi-Month / Advance Payments */}
+          {/* Invoice Selection */}
           <Box
             sx={{
               p: 1.75,
@@ -257,9 +248,6 @@ export const RecordCustomerPaymentDialog: React.FC<RecordCustomerPaymentDialogPr
                             <span className="text-xs text-slate-500">
                               ({formatBillingDateRange(inv.periodStartDate, inv.periodEndDate)})
                             </span>
-                            {inv.timelineStatus === 'UPCOMING' && (
-                              <span className="text-xs text-slate-500"> · Upcoming</span>
-                            )}
                           </Typography>
                         }
                       />

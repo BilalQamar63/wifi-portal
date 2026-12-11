@@ -295,6 +295,7 @@ export interface IPayment extends Document {
   providerId: Types.ObjectId;
   customerId: Types.ObjectId;
   targetBillingPeriod: string | null;
+  selectedInvoiceIds: Types.ObjectId[];
   amountPaisa: number;
   paymentMethod: PaymentMethod;
   paymentSource: PaymentSource;
@@ -320,6 +321,7 @@ const PaymentSchema = new Schema<IPayment>(
     providerId: { type: Schema.Types.ObjectId, ref: 'Provider', required: true, index: true },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
     targetBillingPeriod: { type: String, default: null },
+    selectedInvoiceIds: [{ type: Schema.Types.ObjectId, ref: 'Invoice', default: [] }],
     amountPaisa: { type: Number, required: true },
     paymentMethod: {
       type: String,

@@ -1,29 +1,30 @@
 import { Router } from 'express';
 import { NotificationModel } from '../db/models';
-import { requireAuth } from '../policies/authMiddleware';
+import { requireAuth, type AuthContext } from '../policies/authMiddleware';
 import { notificationBus } from '../services/auditAndNotify';
 
 const router = Router();
 
 router.use(requireAuth());
 
+function getNotificationFilter(auth: AuthContext): Record<string, unknown> {
+  const allowedTypes =
+    auth.role === 'SUPER_ADMIN'
+      ? ['SETTLEMENT_PAYMENT_SUBMITTED', 'PROVIDER_CREATED', 'SETTLEMENT_INVOICE_CREATED']
+      : auth.role === 'PROVIDER_ADMIN'
+      ? ['WORKER_CASH_COLLECTED', 'PAYMENT_SUBMISSION_PENDING']
+      : undefined;
+
+  return {
+    recipientUserId: auth.userId,
+    ...(allowedTypes ? { type: { $in: allowedTypes } } : {}),
+  };
+}
+
 router.get('/', async (req, res, next) => {
   try {
     const auth = req.auth!;
-    const baseFilter: Record<string, unknown> = {
-      recipientUserId: auth.userId,
-      ...(auth.role === 'SUPER_ADMIN'
-        ? {
-            type: {
-              $in: [
-                'SETTLEMENT_PAYMENT_SUBMITTED',
-                'PROVIDER_CREATED',
-                'SETTLEMENT_INVOICE_CREATED',
-              ],
-            },
-          }
-        : {}),
-    };
+    const baseFilter = getNotificationFilter(auth);
 
     const items = await NotificationModel.find(baseFilter)
       .sort({ createdAt: -1 })
@@ -57,7 +58,7 @@ router.post('/:id/read', async (req, res, next) => {
   try {
     const auth = req.auth!;
     await NotificationModel.updateOne(
-      { _id: req.params.id, recipientUserId: auth.userId },
+      { ...getNotificationFilter(auth), _id: req.params.id },
       { $set: { isRead: true } }
     );
     return res.json({ ok: true });
@@ -70,7 +71,7 @@ router.post('/read-all', async (req, res, next) => {
   try {
     const auth = req.auth!;
     await NotificationModel.updateMany(
-      { recipientUserId: auth.userId, isRead: false },
+      { ...getNotificationFilter(auth), isRead: false },
       { $set: { isRead: true } }
     );
     return res.json({ ok: true });

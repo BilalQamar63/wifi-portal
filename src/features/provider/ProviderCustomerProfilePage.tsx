@@ -5,13 +5,11 @@ import {
   Button,
   Card,
   CardContent,
-  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
   Grid,
-  ListItemText,
   MenuItem,
   Skeleton,
   Table,
@@ -29,12 +27,8 @@ import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import LinkOffOutlinedIcon from '@mui/icons-material/LinkOffOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
-import OpenInNewOutlinedIcon from '@mui/icons-material/OpenInNewOutlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
-import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined';
-import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import ReceiptOutlinedIcon from '@mui/icons-material/ReceiptOutlined';
-import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import { useParams } from 'next/navigation';
 import { useNavigate } from '../../lib/navigation';
 import {
@@ -51,10 +45,7 @@ import { ProviderShell } from './ProviderShell';
 import { KpiCard } from '../../components/common/KpiCard';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { AuthorizedReceiptDialog } from '../../components/common/AuthorizedReceiptViewerDialog';
-import {
-  YearlyBillingTimeline,
-  type TimelineInvoice,
-} from './components/YearlyBillingTimeline';
+import type { TimelineInvoice } from './components/YearlyBillingTimeline';
 import { MonthInvoiceDetailDrawer } from './components/MonthInvoiceDetailDrawer';
 import { RecordCustomerPaymentDialog } from './components/RecordCustomerPaymentDialog';
 import {
@@ -64,17 +55,12 @@ import {
   PrintableInvoiceDialog,
 } from './components/CustomerBillingModals';
 import { formatPkr } from '../../lib/utils/money';
-import { formatDisplayPhone } from '../../lib/utils/phone';
+import { formatDisplayPhone, formatPhoneInput } from '../../lib/utils/phone';
 import {
-  addMonthsToBillingPeriod,
   formatBillingDateRange,
   formatKarachiDate,
-  formatKarachiDateTime,
   formatPeriodLabel,
-  getCurrentBillingPeriod,
 } from '../../lib/utils/timezone';
-
-const MINIMUM_TIMELINE_START_PERIOD = '2026-12';
 
 export const ProviderCustomerProfilePage: React.FC = () => {
   const id = useParams<{ id: string }>()?.id;
@@ -93,13 +79,7 @@ export const ProviderCustomerProfilePage: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [actionBanner, setActionBanner] = useState('');
 
-  // Yearly timeline & drawer state
-  const [timelineStartPeriod, setTimelineStartPeriod] = useState(() => {
-    const currentPeriod = getCurrentBillingPeriod();
-    return currentPeriod < MINIMUM_TIMELINE_START_PERIOD
-      ? MINIMUM_TIMELINE_START_PERIOD
-      : currentPeriod;
-  });
+  // Invoice drawer state
   const [drawerPeriod, setDrawerPeriod] = useState<string | null>(null);
 
   // Modals state
@@ -124,10 +104,8 @@ export const ProviderCustomerProfilePage: React.FC = () => {
   const [editServiceType, setEditServiceType] = useState<'WIFI' | 'CABLE' | 'BOTH'>('WIFI');
   const [editSpeed, setEditSpeed] = useState('');
   const [editPricePkr, setEditPricePkr] = useState('');
-  const [editAnchorDay, setEditAnchorDay] = useState('1');
   const [editDueDay, setEditDueDay] = useState('15');
   const [editGraceDays, setEditGraceDays] = useState('');
-  const [editWorkerIds, setEditWorkerIds] = useState<string[]>([]);
   const [editStatus, setEditStatus] = useState<'ACTIVE' | 'INACTIVE' | 'SUSPENDED'>('ACTIVE');
   const [editErr, setEditErr] = useState('');
 
@@ -137,16 +115,6 @@ export const ProviderCustomerProfilePage: React.FC = () => {
 
   const invoices: TimelineInvoice[] = data?.invoices || [];
   const payments: any[] = data?.payments || [];
-
-  const pendingPeriods = useMemo(() => {
-    const s = new Set<string>();
-    for (const p of payments) {
-      if (p.verificationStatus === 'PENDING_VERIFICATION' && p.targetBillingPeriod) {
-        s.add(p.targetBillingPeriod);
-      }
-    }
-    return s;
-  }, [payments]);
 
   const drawerInvoice = useMemo(() => {
     if (!drawerPeriod) return null;
@@ -166,21 +134,21 @@ export const ProviderCustomerProfilePage: React.FC = () => {
   const openEdit = () => {
     if (!data?.customer) return;
     setEditName(data.customer.name);
-    setEditPhone(data.customer.phone);
-    setEditAltPhone(data.customer.alternatePhone || '');
+    setEditPhone(formatDisplayPhone(data.customer.phone));
+    setEditAltPhone(
+      data.customer.alternatePhone ? formatDisplayPhone(data.customer.alternatePhone) : ''
+    );
     setEditAddress(data.customer.address);
     setEditAreaId(data.customer.areaId);
     setEditServiceType(data.customer.serviceType || 'WIFI');
     setEditSpeed(data.customer.packageSpeed);
     setEditPricePkr(String(data.customer.monthlyPricePaisa / 100));
-    setEditAnchorDay(String(data.customer.billingCycleAnchorDay || 1));
     setEditDueDay(String(data.customer.dueDay || 15));
     setEditGraceDays(
       data.customer.graceDays !== null && data.customer.graceDays !== undefined
         ? String(data.customer.graceDays)
         : ''
     );
-    setEditWorkerIds((data.customer.assignedWorkers || []).map((w: any) => w.id));
     setEditStatus(data.customer.status);
     setEditErr('');
     setEditOpen(true);
@@ -201,10 +169,8 @@ export const ProviderCustomerProfilePage: React.FC = () => {
           serviceType: editServiceType,
           packageSpeed: editServiceType === 'CABLE' ? 'Cable TV' : editSpeed,
           monthlyPricePkr: Number(editPricePkr),
-          billingCycleAnchorDay: Number(editAnchorDay),
           dueDay: Number(editDueDay),
           graceDays: editGraceDays !== '' ? Number(editGraceDays) : null,
-          assignedWorkerIds: editWorkerIds,
           status: editStatus,
         },
       }).unwrap();
@@ -280,7 +246,7 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 setRecordPaymentOpen(true);
               }}
             >
-              Record Payment
+              Add Payment
             </Button>
             <Button
               variant="outlined"
@@ -291,7 +257,7 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 setGenerateDialogOpen(true);
               }}
             >
-              Generate Invoice
+              Create Bill
             </Button>
             {data.summary.availableCreditPaisa > 0 && (
               <Button
@@ -306,10 +272,10 @@ export const ProviderCustomerProfilePage: React.FC = () => {
               </Button>
             )}
             <Button variant="outlined" startIcon={<EditOutlinedIcon />} onClick={openEdit}>
-              Edit Customer
+              Edit Details
             </Button>
             <Button variant="outlined" startIcon={<LinkOutlinedIcon />} onClick={handleGenerateLink}>
-              {data.customer.hasActivePortalLink ? 'Regenerate Pay Link' : 'Generate Pay Link'}
+              {data.customer.hasActivePortalLink ? 'Reset Payment Link' : 'Create Payment Link'}
             </Button>
             {data.customer.hasActivePortalLink && (
               <Button
@@ -318,7 +284,7 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 startIcon={<LinkOffOutlinedIcon />}
                 onClick={() => revokeLink(id!)}
               >
-                Revoke Link
+                Disable Payment Link
               </Button>
             )}
             <Button
@@ -354,13 +320,6 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 }}
               >
                 {copied ? 'Copied' : 'Copy'}
-              </Button>
-              <Button
-                size="small"
-                startIcon={<OpenInNewOutlinedIcon />}
-                onClick={() => navigate(new URL(generatedUrl).pathname)}
-              >
-                Open Portal
               </Button>
             </Box>
           }
@@ -399,16 +358,9 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                   <Typography variant="body2" sx={{ mt: 1, color: '#334155' }}>
                     Service: <strong>{data.customer.serviceType}</strong> · Package:{' '}
                     <strong>{data.customer.packageSpeed}</strong> ({formatPkr(data.customer.monthlyPricePaisa)}
-                    /month) · Cycle Day <strong>{data.customer.billingCycleAnchorDay}</strong> · Due Day{' '}
+                    /month) · Due Day{' '}
                     <strong>{data.customer.dueDay}</strong> · Started{' '}
                     {formatKarachiDate(data.customer.billingStartDate)}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-                    Assigned Workers:{' '}
-                    {data.customer.assignedWorkers?.length > 0
-                      ? data.customer.assignedWorkers.map((w: any) => w.name).join(', ')
-                      : 'Area-based / Unassigned'}{' '}
-                    · Portal Link: {data.customer.hasActivePortalLink ? 'Active' : 'Not Active'}
                   </Typography>
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
@@ -434,22 +386,6 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 subtitle="Current Cycle"
                 value={formatPkr(data.summary.currentOutstandingPaisa)}
                 tone={data.summary.currentOutstandingPaisa > 0 ? 'warning' : 'success'}
-              />
-            </Grid>
-            <Grid size={{ xs: 6, sm: 4, md: 2 }}>
-              <KpiCard
-                title="Upcoming Invoices"
-                subtitle="Future Dues"
-                value={formatPkr(data.summary.upcomingInvoicesPaisa)}
-                tone="info"
-              />
-            </Grid>
-            <Grid size={{ xs: 6, sm: 4, md: 2 }}>
-              <KpiCard
-                title="Prepaid Amount"
-                subtitle="Future Paid"
-                value={formatPkr(data.summary.prepaidPaisa)}
-                tone="success"
               />
             </Grid>
             <Grid size={{ xs: 6, sm: 4, md: 2 }}>
@@ -486,27 +422,8 @@ export const ProviderCustomerProfilePage: React.FC = () => {
               Total Billed: <strong>{formatPkr(data.summary.totalBilledPaisa)}</strong> · Total Open Balance:{' '}
               <strong>{formatPkr(data.summary.totalOutstandingPaisa)}</strong> · Paid Months:{' '}
               <strong>{data.summary.paidMonths}</strong> · Partial: <strong>{data.summary.partialMonths}</strong> ·
-              Unpaid/Overdue: <strong>{data.summary.pendingMonths + data.summary.overdueMonths}</strong> · Upcoming:{' '}
-              <strong>{data.summary.upcomingMonths}</strong>
+              Unpaid/Overdue: <strong>{data.summary.pendingMonths + data.summary.overdueMonths}</strong>
             </Typography>
-            <Box sx={{ display: 'flex', gap: 1.5 }}>
-              <Button
-                size="small"
-                onClick={() =>
-                  document.getElementById('monthly-invoice-history')?.scrollIntoView({ behavior: 'smooth' })
-                }
-              >
-                View All Invoices
-              </Button>
-              <Button
-                size="small"
-                onClick={() =>
-                  document.getElementById('payment-history')?.scrollIntoView({ behavior: 'smooth' })
-                }
-              >
-                View Payment History
-              </Button>
-            </Box>
           </Box>
 
           {data.summary.availableCreditPaisa > 0 && (
@@ -531,230 +448,94 @@ export const ProviderCustomerProfilePage: React.FC = () => {
             </Alert>
           )}
 
-          {/* Yearly Visual Billing & Payment Timeline */}
-          <YearlyBillingTimeline
-            invoices={invoices}
-            startPeriod={timelineStartPeriod}
-            minimumStartPeriod={MINIMUM_TIMELINE_START_PERIOD}
-            onShiftWindow={(months) => {
-              setTimelineStartPeriod((period) => {
-                const nextPeriod = addMonthsToBillingPeriod(period, months);
-                return nextPeriod < MINIMUM_TIMELINE_START_PERIOD
-                  ? MINIMUM_TIMELINE_START_PERIOD
-                  : nextPeriod;
-              });
-            }}
-            onSelectMonth={(period) => setDrawerPeriod(period)}
-            billingStartDate={data.customer.billingStartDate}
-            billingCycleAnchorDay={data.customer.billingCycleAnchorDay}
-            dueDay={data.customer.dueDay}
-            graceDays={data.customer.graceDays}
-            pendingPeriods={pendingPeriods}
-          />
-
-          {/* Monthly Invoice History */}
-          <Card sx={{ mb: 3 }} id="monthly-invoice-history">
+          {/* Monthly Billing */}
+          <Card id="monthly-billing" sx={{ mb: 3 }}>
             <CardContent sx={{ p: 2.5 }}>
               <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
-                Monthly Invoice History
+                Monthly Billing
               </Typography>
               <TableContainer>
                 <Table size="small">
                   <TableHead>
                     <TableRow>
-                      <TableCell>Invoice #</TableCell>
-                      <TableCell>Billing Period</TableCell>
-                      <TableCell>Package Snapshot</TableCell>
+                      <TableCell>Billing Month</TableCell>
                       <TableCell align="right">Bill Amount</TableCell>
-                      <TableCell align="right">Paid Amount</TableCell>
+                      <TableCell align="right">Paid</TableCell>
                       <TableCell align="right">Remaining</TableCell>
                       <TableCell>Status</TableCell>
-                      <TableCell align="right">Actions</TableCell>
+                      <TableCell>Paid Date</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
                     {invoices.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={8} align="center" sx={{ py: 3 }}>
-                          No invoices generated yet.
+                        <TableCell colSpan={6} align="center" sx={{ py: 3 }}>
+                          No bills generated yet.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      invoices.map((inv) => (
-                        <TableRow
-                          key={inv.id}
-                          hover
-                          sx={{ cursor: 'pointer' }}
-                          onClick={() => setDrawerPeriod(inv.billingPeriod)}
-                        >
-                          <TableCell className="tabular-nums" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
-                            {inv.invoiceNumber}
-                          </TableCell>
-                          <TableCell>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {formatPeriodLabel(inv.billingPeriod)}
-                            </Typography>
-                            <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-                              {formatBillingDateRange(inv.periodStartDate, inv.periodEndDate, {
-                                includeYear: 'auto',
-                              })}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>{inv.packageSpeedSnapshot}</TableCell>
-                          <TableCell align="right" className="tabular-nums">
-                            {formatPkr(inv.amountDuePaisa)}
-                            {inv.adjustmentPaisa !== 0 && (
-                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                                Adj: {inv.adjustmentPaisa > 0 ? '+' : ''}
-                                {formatPkr(inv.adjustmentPaisa)}
-                              </Typography>
-                            )}
-                          </TableCell>
-                          <TableCell align="right" className="tabular-nums" sx={{ color: '#15803D' }}>
-                            {formatPkr(inv.paidPaisa)}
-                          </TableCell>
-                          <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 600 }}>
-                            {formatPkr(inv.remainingPaisa)}
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={inv.timelineStatus} />
-                          </TableCell>
-                          <TableCell align="right" onClick={(e) => e.stopPropagation()}>
-                            <Box sx={{ display: 'inline-flex', gap: 0.5 }}>
-                              <Button
-                                size="small"
-                                startIcon={<PrintOutlinedIcon fontSize="small" />}
-                                onClick={() => setPrintTarget(inv)}
-                              >
-                                Print
-                              </Button>
-                              {inv.status !== 'CANCELLED' && (
-                                <Button
-                                  size="small"
-                                  startIcon={<TuneOutlinedIcon fontSize="small" />}
-                                  onClick={() => setAdjustTarget(inv)}
-                                >
-                                  Adjust
-                                </Button>
-                              )}
-                            </Box>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </CardContent>
-          </Card>
-
-          {/* Payment History */}
-          <Card id="payment-history">
-            <CardContent sx={{ p: 2.5 }}>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
-                Payment History
-              </Typography>
-              <TableContainer>
-                <Table size="small">
-                  <TableHead>
-                    <TableRow>
-                      <TableCell>Date</TableCell>
-                      <TableCell align="right">Amount</TableCell>
-                      <TableCell>Method / Ref</TableCell>
-                      <TableCell>Allocation Breakdown</TableCell>
-                      <TableCell>Collected / Verified By</TableCell>
-                      <TableCell>Status</TableCell>
-                      <TableCell>Receipt</TableCell>
-                      <TableCell align="right">Audit</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {payments.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={8} align="center" sx={{ py: 3 }}>
-                          No payments recorded yet.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      payments.map((p: any) => (
-                        <TableRow key={p.id}>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            {formatKarachiDateTime(p.createdAt)}
-                          </TableCell>
-                          <TableCell
-                            align="right"
-                            className="tabular-nums"
-                            sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}
+                      invoices.map((inv: TimelineInvoice) => {
+                        const pendingSubmission = payments.some(
+                          (p: any) =>
+                            p.verificationStatus === 'PENDING_VERIFICATION' &&
+                            p.targetBillingPeriod === inv.billingPeriod
+                        );
+                        const verifiedAllocations = (inv.allocations || []).filter(
+                          (a: any) => a.verificationStatus === 'VERIFIED'
+                        );
+                        const latestPaidDate = verifiedAllocations
+                          .map((a: any) => a.verifiedAt || a.paymentCreatedAt)
+                          .filter(Boolean)
+                          .sort((a: string | Date, b: string | Date) => new Date(b).getTime() - new Date(a).getTime())[0];
+                        const status =
+                          inv.remainingPaisa === 0
+                            ? 'PAID'
+                            : pendingSubmission
+                            ? 'PENDING_VERIFICATION'
+                            : inv.paidPaisa > 0
+                            ? 'PARTIAL'
+                            : 'UNPAID';
+                        return (
+                          <TableRow
+                            key={inv.id}
+                            hover
+                            sx={{ cursor: 'pointer' }}
+                            onClick={() => setDrawerPeriod(inv.billingPeriod)}
                           >
-                            {formatPkr(p.amountPaisa)}
-                          </TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {p.paymentMethod}
-                            </Typography>
-                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                              {p.transactionReference || '—'}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>
-                            {p.allocations && p.allocations.length > 0 ? (
-                              <Box>
-                                {p.allocations.map((a: any, idx: number) => (
-                                  <Typography
-                                    key={`${p.id}-${a.invoiceId}-${idx}`}
-                                    variant="caption"
-                                    sx={{ display: 'block', whiteSpace: 'nowrap' }}
-                                    className="tabular-nums"
-                                  >
-                                    {a.billingPeriod}: {formatPkr(a.allocatedAmountPaisa)}
-                                  </Typography>
-                                ))}
-                                {p.unallocatedCreditPaisa > 0 && (
-                                  <Typography variant="caption" color="#0F766E" sx={{ display: 'block', whiteSpace: 'nowrap' }}>
-                                    Credit: {formatPkr(p.unallocatedCreditPaisa)}
-                                  </Typography>
-                                )}
-                              </Box>
-                            ) : (
-                              <Typography variant="caption" color="text.secondary">
-                                {p.targetBillingPeriod || 'Unallocated / Credit'}
+                            <TableCell>
+                              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                                {formatPeriodLabel(inv.billingPeriod)}
                               </Typography>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            {p.collectedByWorkerName
-                              ? `Worker: ${p.collectedByWorkerName}`
-                              : p.verifiedByName || '—'}
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={p.verificationStatus} />
-                          </TableCell>
-                          <TableCell>
-                            {p.hasReceipt ? (
-                              <Button
-                                size="small"
-                                startIcon={<ReceiptLongOutlinedIcon fontSize="small" />}
-                                onClick={() => setReceiptPaymentId(p.id)}
-                              >
-                                Receipt
-                              </Button>
-                            ) : (
-                              '—'
-                            )}
-                          </TableCell>
-                          <TableCell align="right">
-                            {p.verificationStatus === 'VERIFIED' && p.amountPaisa > 0 && (
-                              <Button
-                                size="small"
-                                color="error"
-                                onClick={() => setReverseTarget(p)}
-                              >
-                                Reverse
-                              </Button>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))
+                              <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                                {formatBillingDateRange(inv.periodStartDate, inv.periodEndDate, { includeYear: 'auto' })}
+                              </Typography>
+                            </TableCell>
+                            <TableCell align="right" className="tabular-nums">
+                              {formatPkr(inv.amountDuePaisa)}
+                            </TableCell>
+                            <TableCell align="right" className="tabular-nums" sx={{ color: '#15803D' }}>
+                              {formatPkr(inv.paidPaisa)}
+                            </TableCell>
+                            <TableCell align="right" className="tabular-nums" sx={{ fontWeight: 700 }}>
+                              {formatPkr(inv.remainingPaisa)}
+                            </TableCell>
+                            <TableCell>
+                              <StatusBadge
+                                status={
+                                  status === 'PENDING_VERIFICATION'
+                                    ? 'PENDING_VERIFICATION'
+                                    : status
+                                }
+                              />
+                            </TableCell>
+                            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                              {status === 'PAID' && latestPaidDate
+                                ? formatKarachiDate(latestPaidDate)
+                                : '—'}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
                     )}
                   </TableBody>
                 </Table>
@@ -858,10 +639,23 @@ export const ProviderCustomerProfilePage: React.FC = () => {
             {editErr && <Alert severity="error">{editErr}</Alert>}
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
               <TextField label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} required fullWidth />
-              <TextField label="Primary Phone" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} required fullWidth />
+              <TextField
+                label="Primary Phone"
+                value={editPhone}
+                onChange={(e) => setEditPhone(formatPhoneInput(e.target.value))}
+                slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
+                required
+                fullWidth
+              />
             </Box>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-              <TextField label="Alternate Phone" value={editAltPhone} onChange={(e) => setEditAltPhone(e.target.value)} fullWidth />
+              <TextField
+                label="Alternate Phone"
+                value={editAltPhone}
+                onChange={(e) => setEditAltPhone(formatPhoneInput(e.target.value))}
+                slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
+                fullWidth
+              />
               <TextField
                 select
                 label="Area"
@@ -910,21 +704,11 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 type="number"
                 value={editPricePkr}
                 onChange={(e) => setEditPricePkr(e.target.value)}
-                helperText="Future bills only"
                 required
                 fullWidth
               />
             </Box>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 2 }}>
-              <TextField
-                label="Cycle Anchor Day (1–31)"
-                type="number"
-                slotProps={{ htmlInput: { min: 1, max: 31 } }}
-                value={editAnchorDay}
-                onChange={(e) => setEditAnchorDay(e.target.value)}
-                required
-                fullWidth
-              />
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
               <TextField
                 label="Due Day (1–31)"
                 type="number"
@@ -943,30 +727,6 @@ export const ProviderCustomerProfilePage: React.FC = () => {
                 fullWidth
               />
             </Box>
-            <TextField
-              select
-              label="Assigned Workers"
-              slotProps={{
-                select: {
-                  multiple: true,
-                  renderValue: (selected: any) =>
-                    activeWorkers
-                      .filter((w: any) => (selected as string[]).includes(w.id))
-                      .map((w: any) => w.name)
-                      .join(', ') || 'Area default',
-                },
-              }}
-              value={editWorkerIds}
-              onChange={(e) => setEditWorkerIds(e.target.value as unknown as string[])}
-              fullWidth
-            >
-              {activeWorkers.map((w: any) => (
-                <MenuItem key={w.id} value={w.id}>
-                  <Checkbox checked={editWorkerIds.includes(w.id)} />
-                  <ListItemText primary={w.name} />
-                </MenuItem>
-              ))}
-            </TextField>
             <TextField
               select
               label="Account Status"

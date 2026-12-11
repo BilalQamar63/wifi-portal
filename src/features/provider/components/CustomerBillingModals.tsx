@@ -250,29 +250,29 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
   graceDays,
 }) => {
   const [generateInvoice, { isLoading }] = useGenerateCustomerInvoiceMutation();
-  const [mode, setMode] = useState<'SINGLE' | 'AHEAD'>('SINGLE');
   const [billingPeriod, setBillingPeriod] = useState(getCurrentBillingPeriod());
   const [cycleStartDate, setCycleStartDate] = useState('');
-  const [monthsAhead, setMonthsAhead] = useState('1');
   const [err, setErr] = useState('');
 
   useEffect(() => {
     if (open) {
-      const period = initialBillingPeriod || getCurrentBillingPeriod();
+      const currentPeriod = getCurrentBillingPeriod();
+      const period =
+        initialBillingPeriod && initialBillingPeriod <= currentPeriod
+          ? initialBillingPeriod
+          : currentPeriod;
       setErr('');
-      setMode('SINGLE');
       setBillingPeriod(period);
       setCycleStartDate(
         defaultCycleStartDate(period, billingCycleAnchorDay, invoices, billingStartDate)
       );
-      setMonthsAhead('1');
     }
   }, [open, initialBillingPeriod, billingCycleAnchorDay, invoices, billingStartDate]);
 
   const periodOptions = useMemo(() => {
     const cur = getCurrentBillingPeriod();
     const list: string[] = [];
-    for (let i = -3; i <= 6; i++) {
+    for (let i = -3; i <= 0; i++) {
       list.push(addMonthsToBillingPeriod(cur, i));
     }
     return list;
@@ -306,11 +306,7 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
     e.preventDefault();
     setErr('');
     try {
-      await generateInvoice(
-        mode === 'SINGLE'
-          ? { customerId, billingPeriod, cycleStartDate }
-          : { customerId, monthsAhead: Number(monthsAhead), cycleStartDate }
-      ).unwrap();
+      await generateInvoice({ customerId, billingPeriod, cycleStartDate }).unwrap();
       onClose();
     } catch (error: any) {
       setErr(error?.data?.error || 'Failed to generate invoice');
@@ -320,36 +316,9 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
       <form onSubmit={handleSubmit}>
-        <DialogTitle>Generate Invoice — {customerName}</DialogTitle>
+        <DialogTitle>Create Bill — {customerName}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
           {err && <Alert severity="error">{err}</Alert>}
-          <TextField
-            select
-            label="Generation Mode"
-            value={mode}
-            onChange={(e) => {
-              const nextMode = e.target.value as 'SINGLE' | 'AHEAD';
-              setMode(nextMode);
-              if (nextMode === 'AHEAD') {
-                const currentPeriod = getCurrentBillingPeriod();
-                const selectedDay = Number(cycleStartDate.slice(-2)) || billingCycleAnchorDay;
-                setBillingPeriod(currentPeriod);
-                setCycleStartDate(
-                  defaultCycleStartDate(
-                    currentPeriod,
-                    selectedDay,
-                    invoices,
-                    billingStartDate
-                  )
-                );
-              }
-            }}
-            fullWidth
-          >
-            <MenuItem value="SINGLE">Specific Billing Period</MenuItem>
-            <MenuItem value="AHEAD">Current + Upcoming Months (Advance Billing)</MenuItem>
-          </TextField>
-
           <TextField
             type="date"
             label="Recurring Cycle Start Date"
@@ -360,12 +329,6 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
               if (selectedDate < minimumStartDate || selectedDate > maximumStartDate) return;
               setCycleStartDate(selectedDate);
               setBillingPeriod(selectedDate.slice(0, 7));
-              if (
-                mode === 'AHEAD' &&
-                selectedDate.slice(0, 7) !== getCurrentBillingPeriod()
-              ) {
-                setMode('SINGLE');
-              }
             }}
             required
             fullWidth
@@ -383,9 +346,7 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
             </Alert>
           )}
 
-          {mode === 'SINGLE' ? (
-            <>
-              <TextField
+          <TextField
                 select
                 label="Billing Period"
                 value={billingPeriod}
@@ -410,22 +371,6 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
                   Cycle dates: <strong>{formatBillingDateRange(cyclePreview.periodStartDate, cyclePreview.periodEndDate, { includeYear: 'always' })}</strong> · Due {formatKarachiDate(cyclePreview.dueDate)}
                 </Typography>
               )}
-            </>
-          ) : (
-            <TextField
-              select
-              label="Months Ahead to Generate"
-              value={monthsAhead}
-              onChange={(e) => setMonthsAhead(e.target.value)}
-              fullWidth
-            >
-              {[1, 2, 3, 6].map((n) => (
-                <MenuItem key={n} value={String(n)}>
-                  Current + Next {n} Month{n > 1 ? 's' : ''}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={onClose}>Cancel</Button>
@@ -434,7 +379,7 @@ export const GenerateCustomerInvoiceDialog: React.FC<{
             variant="contained"
             disabled={isLoading || !cycleStartDateIsValid}
           >
-            {isLoading ? 'Generating...' : 'Generate Invoice'}
+            {isLoading ? 'Creating...' : 'Create Bill'}
           </Button>
         </DialogActions>
       </form>

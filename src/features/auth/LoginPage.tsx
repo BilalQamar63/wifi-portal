@@ -18,6 +18,7 @@ import {
   useLoginMutation,
   useSetupPlatformMutation,
 } from '../../store/api/billingApi';
+import { formatPhoneInput } from '../../lib/utils/phone';
 
 export const LoginPage: React.FC = () => {
   const initialized = useSelector((s: RootState) => s.auth.initialized);
@@ -112,7 +113,8 @@ export const LoginPage: React.FC = () => {
                 label="Phone Number"
                 placeholder="0300-1234567"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+                slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
                 required
                 fullWidth
                 autoComplete="tel"
@@ -149,7 +151,8 @@ export const LoginPage: React.FC = () => {
                 label="Mobile Number"
                 placeholder="0300-0000000"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+                slotProps={{ htmlInput: { inputMode: 'tel', maxLength: 12 } }}
                 required
                 fullWidth
               />

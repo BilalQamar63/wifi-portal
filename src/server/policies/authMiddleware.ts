@@ -144,25 +144,16 @@ export function requireAuth(allowedRoles?: UserRole[]) {
 export async function canWorkerAccessCustomer(
   workerId: Types.ObjectId,
   providerId: Types.ObjectId,
-  customer: Pick<ICustomer, 'providerId' | 'assignedWorkerIds'> & {
-    areaId: Types.ObjectId | { _id: Types.ObjectId };
-  }
+  customer: Pick<ICustomer, 'providerId'>
 ): Promise<boolean> {
   if (String(customer.providerId) !== String(providerId)) {
     return false;
   }
-  const isDirectlyAssigned = customer.assignedWorkerIds.some(
-    (id) => String(id) === String(workerId)
-  );
-  if (isDirectlyAssigned) return true;
 
   const worker = await WorkerModel.findOne({
     _id: workerId,
     providerId,
     status: 'ACTIVE',
   }).lean();
-  if (!worker) return false;
-
-  const customerAreaId = '_id' in customer.areaId ? customer.areaId._id : customer.areaId;
-  return worker.assignedAreaIds.some((id) => String(id) === String(customerAreaId));
+  return Boolean(worker);
 }

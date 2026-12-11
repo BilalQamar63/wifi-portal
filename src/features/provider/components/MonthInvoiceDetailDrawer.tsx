@@ -259,7 +259,7 @@ export const MonthInvoiceDetailDrawer: React.FC<MonthInvoiceDetailDrawerProps> =
                   startIcon={<PaymentsOutlinedIcon />}
                   onClick={() => onRecordPayment(invoice.id)}
                 >
-                  Record Payment
+                  Add Payment
                 </Button>
               )}
 

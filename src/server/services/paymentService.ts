@@ -113,6 +113,7 @@ export async function submitCustomerPortalPayment(params: {
   customerId: Types.ObjectId;
   providerId: Types.ObjectId;
   billingPeriod: string;
+  selectedInvoiceIds?: string[];
   paymentMethod: PaymentMethod;
   amountPaisa: number;
   transactionReference: string;
@@ -163,6 +164,7 @@ export async function submitCustomerPortalPayment(params: {
       providerId: params.providerId,
       customerId: params.customerId,
       targetBillingPeriod: params.billingPeriod,
+      selectedInvoiceIds: (params.selectedInvoiceIds || []).map((id) => new Types.ObjectId(id)),
       amountPaisa: params.amountPaisa,
       paymentMethod: params.paymentMethod,
       paymentSource: 'CUSTOMER_PORTAL',
@@ -460,6 +462,7 @@ export async function verifyCustomerPayment(params: {
       paymentId: payment._id,
       amountPaisa: payment.amountPaisa,
       targetBillingPeriod: payment.targetBillingPeriod,
+      selectedInvoiceIds: payment.selectedInvoiceIds?.map((id) => String(id)) || null,
       session,
     });
 

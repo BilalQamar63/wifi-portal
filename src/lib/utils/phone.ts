@@ -34,3 +34,9 @@ export function formatDisplayPhone(normalized: string): string {
   }
   return normalized;
 }
+
+export function formatPhoneInput(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 4) return digits;
+  return `${digits.slice(0, 4)}-${digits.slice(4)}`;
+}

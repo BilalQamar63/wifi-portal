@@ -20,6 +20,7 @@ type StatusVariant =
   | 'NOT_GENERATED'
   | 'CANCELLED'
   | 'PENDING_VERIFICATION'
+  | 'SUBMITTED'
   | 'OVERDUE'
   | 'REJECTED'
   | 'REVERSED'
@@ -97,11 +98,17 @@ const STYLE_MAP: Record<
     icon: <BlockOutlinedIcon sx={{ fontSize: 14 }} />,
   },
   PENDING_VERIFICATION: {
-    label: 'Awaiting Verification',
+    label: 'Verification Pending',
     color: '#1D4ED8',
     bg: '#DBEAFE',
     border: '#BFDBFE',
     icon: <ScheduleOutlinedIcon sx={{ fontSize: 14 }} />,
+  },
+  SUBMITTED: {
+    label: 'Submitted',
+    color: '#475569',
+    bg: '#F1F5F9',
+    border: '#CBD5E1',
   },
   OVERDUE: {
     label: 'Overdue',

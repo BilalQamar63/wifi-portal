@@ -628,16 +628,6 @@ router.post('/customers', async (req, res, next) => {
     const area = await AreaModel.findOne({ _id: parsed.data.areaId, providerId }).lean();
     if (!area) return res.status(400).json({ error: 'Selected area does not belong to your provider' });
 
-    if (parsed.data.assignedWorkerIds.length > 0) {
-      const validWorkers = await WorkerModel.countDocuments({
-        _id: { $in: parsed.data.assignedWorkerIds },
-        providerId,
-      });
-      if (validWorkers !== parsed.data.assignedWorkerIds.length) {
-        return res.status(400).json({ error: 'Invalid worker selection' });
-      }
-    }
-
     const startDate = new Date(parsed.data.billingStartDate);
     const anchorDay = getBillingCycleAnchorDay(startDate, parsed.data.billingCycleAnchorDay);
 
@@ -658,7 +648,7 @@ router.post('/customers', async (req, res, next) => {
       billingCycleAnchorDay: anchorDay,
       dueDay: parsed.data.dueDay,
       graceDays: parsed.data.graceDays ?? null,
-      assignedWorkerIds: parsed.data.assignedWorkerIds,
+      assignedWorkerIds: [],
       portalTokenHash,
       status: parsed.data.status,
       deactivatedAt: parsed.data.status === 'INACTIVE' ? new Date() : null,
@@ -725,16 +715,7 @@ router.patch('/customers/:id', async (req, res, next) => {
     if (parsed.data.dueDay !== undefined) customer.dueDay = parsed.data.dueDay;
     if (parsed.data.graceDays !== undefined) customer.graceDays = parsed.data.graceDays;
     if (parsed.data.assignedWorkerIds) {
-      if (parsed.data.assignedWorkerIds.length > 0) {
-        const validWorkers = await WorkerModel.countDocuments({
-          _id: { $in: parsed.data.assignedWorkerIds },
-          providerId,
-        });
-        if (validWorkers !== parsed.data.assignedWorkerIds.length) {
-          return res.status(400).json({ error: 'Invalid worker selection' });
-        }
-      }
-      customer.assignedWorkerIds = parsed.data.assignedWorkerIds.map((id) => new Types.ObjectId(id));
+      customer.assignedWorkerIds = [];
     }
     if (parsed.data.status) {
       customer.status = parsed.data.status;
@@ -816,7 +797,6 @@ router.post('/customers/:id/invoices/generate', async (req, res) => {
       customerId: req.params.id,
       billingPeriod: parsed.data.billingPeriod,
       cycleStartDate: parsed.data.cycleStartDate,
-      monthsAhead: parsed.data.monthsAhead,
       actorUserId: req.auth!.userId,
       actorRole: 'PROVIDER_ADMIN',
     });
